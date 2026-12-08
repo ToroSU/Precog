@@ -1,4 +1,8 @@
 import ctypes
+import threading
+import queue
+import time
+import tempfile
 import json
 import os
 import shutil
@@ -19,9 +23,9 @@ from typing import Callable, Dict, List, Tuple
 
 
 APP_NAME = "Dowsing"
-APP_VERSION = "v0.1.0-preview"
+APP_VERSION = "v0.2.0-preview"
 MODE_NAME = "Default (For Precog)"
-KEEP_OUTPUT_FOLDER_AFTER_ZIP = True  # False = only keep the .zip file if compression succeeds.
+KEEP_OUTPUT_FOLDER_AFTER_ZIP = False  # False = only keep the .zip file if compression succeeds.
 HIDE_CONSOLE_WHEN_GUI = True  # Hide the legacy console when the Tkinter UI is available.
 
 # Prevent child console applications (PowerShell, cmd, DISM, powercfg, pnputil,
@@ -352,6 +356,7 @@ def collect_wer_evidence(out_dir: Path) -> Tuple[bool, str]:
             records.append({"source": str(folder), "status": "NOT_FOUND"})
             continue
         for source in folder.glob("*/Report.wer"):
+            check_cancel()
             name = f"report_{len(records):05d}.wer"
             try:
                 shutil.copy2(source, reports / name)
@@ -393,6 +398,66 @@ def ensure_admin() -> None:
         relaunch_as_admin()
 
 
+
+class CollectionCancelled(BaseException):
+    pass
+
+
+CANCEL_EVENT = threading.Event()
+
+
+def check_cancel():
+    if CANCEL_EVENT.is_set():
+        raise CollectionCancelled()
+
+
+def stop_process_tree(proc):
+    if proc.poll() is not None:
+        return
+    if os.name == 'nt':
+        try:
+            subprocess.run(['taskkill', '/PID', str(proc.pid), '/T', '/F'],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=3, creationflags=SUBPROCESS_CREATIONFLAGS)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait()
+
+
+def cancellable_run(cmd, *, timeout=None, check=False, capture_output=False,
+                    text=False, encoding=None, errors=None, shell=False,
+                    creationflags=0):
+    check_cancel()
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE if capture_output else subprocess.DEVNULL,
+                            stderr=subprocess.PIPE if capture_output else subprocess.DEVNULL,
+                            text=text, encoding=encoding, errors=errors, shell=shell,
+                            creationflags=creationflags)
+    start = time.monotonic()
+    try:
+        while True:
+            if CANCEL_EVENT.is_set():
+                stop_process_tree(proc)
+                raise CollectionCancelled()
+            remaining = None if timeout is None else timeout - (time.monotonic() - start)
+            if remaining is not None and remaining <= 0:
+                stop_process_tree(proc)
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            try:
+                stdout, stderr = proc.communicate(timeout=min(0.2, remaining) if remaining else 0.2)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        check_cancel()
+        result = subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+        if check and result.returncode:
+            raise subprocess.CalledProcessError(result.returncode, cmd, stdout, stderr)
+        return result
+    finally:
+        if proc.poll() is None:
+            stop_process_tree(proc)
+
 def run_command(
     cmd: List[str],
     output_path: Path,
@@ -401,7 +466,7 @@ def run_command(
     encoding: str = "utf-8",
 ) -> Tuple[bool, str]:
     try:
-        result = subprocess.run(
+        result = cancellable_run(
             cmd,
             capture_output=True,
             text=True,
@@ -431,7 +496,7 @@ def run_command(
 
 def run_powershell(script: str, timeout: int = 180) -> Tuple[bool, str]:
     try:
-        result = subprocess.run(
+        result = cancellable_run(
             [
                 "powershell",
                 "-NoProfile",
@@ -469,7 +534,7 @@ def run_external_creates_file(
 ) -> Tuple[bool, str]:
     """Run a tool that writes directly to output_path, such as msinfo32, dxdiag, powercfg."""
     try:
-        subprocess.run(
+        cancellable_run(
             cmd,
             timeout=timeout,
             check=True,
@@ -1336,7 +1401,7 @@ Get-PnpDevice |
 
 def export_event_log(log_name: str, output_path: Path) -> Tuple[bool, str]:
     try:
-        result = subprocess.run(
+        result = cancellable_run(
             ["wevtutil", "epl", log_name, str(output_path)],
             capture_output=True,
             text=True,
@@ -1766,164 +1831,102 @@ $result = foreach ($device in (Get-PnpDevice -ErrorAction SilentlyContinue)) {
 
 
 class CollectionProgressUI:
-    """Compact Dowsing collection window. The run log remains the source of truth on disk."""
-
+    """Tk lives on the main thread; worker messages arrive through a queue."""
     def __init__(self, mode_name: str, total: int, output_dir: Path):
-        self.root = None
+        self.root = tk.Tk()
+        self.root.title('Dowsing - Collection')
+        self.root.geometry('720x560')
+        self.root.minsize(680, 520)
+        self.root.configure(bg='#f8fafc')
+        self.root.protocol('WM_DELETE_WINDOW', self.request_close)
         self.total = max(total, 1)
+        self.messages = queue.Queue()
         self.finished = False
-        if tk is None:
-            return
-        try:
-            root = tk.Tk()
-            self.root = root
-            root.title("Dowsing - Collection")
-            # Slightly taller default size so the footer is always visible on launch.
-            root.geometry("720x560")
-            root.minsize(680, 520)
-            root.configure(bg="#f8fafc")
-            root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.started = time.monotonic()
+        self.final_elapsed = None
+        header = tk.Frame(self.root, bg='#f8fafc')
+        header.pack(fill='x', padx=28, pady=(22, 10))
+        tk.Label(header, text=f'{APP_NAME}  {APP_VERSION}', font=('Segoe UI', 22, 'bold'), bg='#f8fafc').pack(side='left')
+        tk.Label(header, text=mode_name, font=('Segoe UI', 9, 'bold'), bg='#e2e8f0', padx=10, pady=5).pack(side='right')
+        card = tk.Frame(self.root, bg='white', highlightbackground='#cbd5e1', highlightthickness=1)
+        card.pack(fill='x', padx=28, pady=(0, 12))
+        self.step_label = tk.Label(card, text='Preparing collection...', anchor='w', font=('Segoe UI', 11, 'bold'), bg='white')
+        self.step_label.pack(fill='x', padx=18, pady=(14, 3))
+        self.count_label = tk.Label(card, text=f'0 / {total}', anchor='w', bg='white')
+        self.count_label.pack(fill='x', padx=18)
+        self.progress = ttk.Progressbar(card, mode='determinate', maximum=self.total)
+        self.progress.pack(fill='x', padx=18, pady=8)
+        self.output_label = tk.Label(card, text=f'Output: {output_dir}', anchor='w', justify='left', wraplength=640, bg='white')
+        self.output_label.pack(fill='x', padx=18)
+        self.elapsed_label = tk.Label(card, text='Elapsed: 00:00:00', anchor='w', bg='white', font=('Segoe UI', 10, 'bold'))
+        self.elapsed_label.pack(fill='x', padx=18, pady=(5, 12))
+        footer = tk.Frame(self.root, bg='#f8fafc')
+        footer.pack(side='bottom', fill='x', padx=28, pady=(0, 16))
+        self.status_label = tk.Label(footer, text='Collecting platform data...', anchor='w', bg='#f8fafc')
+        self.status_label.pack(side='left', fill='x', expand=True)
+        self.close_btn = tk.Button(footer, text='Cancel', command=self.request_close, padx=18, pady=7)
+        self.close_btn.pack(side='right')
+        self.log_text = tk.Text(self.root, height=10, wrap='word', font=('Consolas', 9), bg='#0f172a', fg='#cbd5e1')
+        self.log_text.pack(fill='both', expand=True, padx=28, pady=(0, 12))
+        self.log_text.configure(state='disabled')
 
-            root.update_idletasks()
-            x = (root.winfo_screenwidth() - 720) // 2
-            y = (root.winfo_screenheight() - 560) // 2
-            root.geometry(f"720x560+{x}+{y}")
-
-            header = tk.Frame(root, bg="#f8fafc")
-            header.pack(fill="x", padx=28, pady=(22, 10))
-            tk.Label(header, text=f"{APP_NAME}  {APP_VERSION}", font=("Segoe UI", 22, "bold"), bg="#f8fafc", fg="#0f172a").pack(side="left")
-            self.mode_label = tk.Label(header, text=mode_name, font=("Segoe UI", 9, "bold"), bg="#e2e8f0", fg="#334155", padx=10, pady=5)
-            self.mode_label.pack(side="right", pady=4)
-
-            card = tk.Frame(root, bg="#ffffff", highlightbackground="#cbd5e1", highlightthickness=1)
-            card.pack(fill="x", padx=28, pady=(0, 12))
-            self.step_label = tk.Label(card, text="Preparing collection...", anchor="w", font=("Segoe UI", 11, "bold"), bg="#ffffff", fg="#0f172a")
-            self.step_label.pack(fill="x", padx=18, pady=(14, 3))
-            self.count_label = tk.Label(card, text=f"0 / {total}", anchor="w", font=("Segoe UI", 9), bg="#ffffff", fg="#64748b")
-            self.count_label.pack(fill="x", padx=18)
-            self.progress = ttk.Progressbar(card, orient="horizontal", mode="determinate", maximum=self.total)
-            self.progress.pack(fill="x", padx=18, pady=(7, 9))
-            self.output_label = tk.Label(card, text=f"Output: {output_dir}", anchor="w", justify="left", wraplength=640, font=("Segoe UI", 8), bg="#ffffff", fg="#64748b")
-            self.output_label.pack(fill="x", padx=18, pady=(0, 12))
-
-            # Fixed footer is created before the expanding log area and packed at the
-            # bottom. This guarantees that Close is visible without resizing.
-            footer = tk.Frame(root, bg="#f8fafc")
-            footer.pack(side="bottom", fill="x", padx=28, pady=(0, 16))
-            self.status_label = tk.Label(footer, text="Collecting platform data...", anchor="w", font=("Segoe UI", 9), bg="#f8fafc", fg="#475569")
-            self.status_label.pack(side="left", fill="x", expand=True)
-            self.close_btn = tk.Button(
-                footer,
-                text="Close",
-                command=self._on_close,
-                font=("Segoe UI", 10, "bold"),
-                bg="#0f172a",
-                fg="#ffffff",
-                activebackground="#334155",
-                activeforeground="#ffffff",
-                disabledforeground="#94a3b8",
-                relief="flat",
-                cursor="arrow",
-                padx=18,
-                pady=7,
-                state="disabled",
-            )
-            self.close_btn.pack(side="right", padx=(14, 0))
-
-            log_card = tk.Frame(root, bg="#0f172a")
-            log_card.pack(fill="both", expand=True, padx=28, pady=(0, 12))
-            tk.Label(log_card, text="Collection Log", anchor="w", font=("Segoe UI", 10, "bold"), bg="#0f172a", fg="#e2e8f0").pack(fill="x", padx=14, pady=(9, 4))
-            self.log_text = tk.Text(log_card, height=10, wrap="word", font=("Consolas", 9), bg="#0f172a", fg="#cbd5e1", insertbackground="#ffffff", relief="flat", padx=10, pady=8)
-            self.log_text.pack(fill="both", expand=True, padx=4, pady=(0, 4))
-            self.log_text.configure(state="disabled")
-            self._pump()
-        except Exception:
-            self.root = None
-
-    def _on_close(self):
-        """Close immediately after completion; explain why collection cannot be interrupted mid-step."""
-        if self.root is None:
-            return
+    def request_close(self):
         if self.finished:
-            try:
-                self.root.destroy()
-            except Exception:
-                pass
-            return
+            self.root.destroy()
+        elif not CANCEL_EVENT.is_set():
+            if messagebox.askyesno('Cancel collection', 'Stop collection and delete the data collected during this run?', parent=self.root):
+                CANCEL_EVENT.set()
+                self.status_label.configure(text='Cancelling and cleaning up...')
+                self.close_btn.configure(state='disabled')
 
-        # Native X remains responsive and explains the current behavior instead of
-        # silently ignoring the click as the previous implementation did.
-        if messagebox is not None:
-            try:
-                messagebox.showinfo(
-                    "Dowsing is collecting",
-                    "Collection is still in progress.\n\n"
-                    "Please wait for the current collection to finish before closing Dowsing.",
-                    parent=self.root,
-                )
-            except Exception:
-                pass
+    def post(self, kind, *args):
+        self.messages.put((kind, args))
 
-    def _pump(self):
-        if self.root is not None:
-            try:
-                self.root.update_idletasks()
-                self.root.update()
-            except Exception:
-                self.root = None
+    def _log(self, message):
+        self.log_text.configure(state='normal')
+        self.log_text.insert('end', message + '\n')
+        self.log_text.see('end')
+        self.log_text.configure(state='disabled')
 
-    def log(self, message: str):
-        if self.root is None:
-            return
+    def poll(self):
         try:
-            self.log_text.configure(state="normal")
-            self.log_text.insert("end", message + "\n")
-            self.log_text.see("end")
-            self.log_text.configure(state="disabled")
-            self._pump()
-        except Exception:
+            while True:
+                kind, args = self.messages.get_nowait()
+                if kind == 'start':
+                    index, name = args
+                    self.step_label.configure(text=name)
+                    self.count_label.configure(text=f'{index} / {self.total}')
+                    self.progress['value'] = index - 1
+                    self._log(f'[RUN] {name}')
+                elif kind == 'step':
+                    index, name, ok, detail = args
+                    self.progress['value'] = index
+                    self._log(f'[OK] {name}' if ok else f'[FAIL] {name} ({detail})')
+                elif kind == 'log':
+                    self._log(args[0])
+                elif kind == 'phase':
+                    self.step_label.configure(text=args[0])
+                elif kind == 'done':
+                    state, detail, elapsed = args
+                    self.finished = True
+                    self.final_elapsed = elapsed
+                    self.step_label.configure(text=state)
+                    self.status_label.configure(text=detail)
+                    self._log(detail)
+                    self.close_btn.configure(text='Close', state='normal')
+        except queue.Empty:
             pass
+        elapsed = self.final_elapsed if self.finished else time.monotonic() - self.started
+        seconds = int(elapsed)
+        self.elapsed_label.configure(text=f'Elapsed: {seconds // 3600:02d}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}')
+        self.root.after(100, self.poll)
 
-    def start_step(self, current: int, item: str):
-        if self.root is None:
-            return
-        self.step_label.configure(text=item)
-        self.count_label.configure(text=f"{current} / {self.total}")
-        self.progress["value"] = max(0, current - 1)
-        self.status_label.configure(text="Collecting platform data...")
-        self.log(f"[RUN] {item}")
-        self._pump()
+    def run(self, target):
+        self.root.after(100, self.poll)
+        threading.Thread(target=target, daemon=False).start()
+        self.root.mainloop()
 
-    def finish_step(self, current: int, item: str, ok: bool, detail: str):
-        if self.root is None:
-            return
-        self.progress["value"] = current
-        self.log(f"[OK] {item}" if ok else f"[FAIL] {item} ({detail})")
-        self._pump()
 
-    def finish(self, zip_path: Path | None, failed_count: int):
-        if self.root is None:
-            return
-        self.finished = True
-        self.progress["value"] = self.total
-        self.step_label.configure(text="Collection complete")
-        self.count_label.configure(text=f"{self.total} / {self.total}")
-        if zip_path and zip_path.exists():
-            self.status_label.configure(text=f"Done - {failed_count} failed. ZIP: {zip_path.name}" if failed_count else f"Done - ZIP: {zip_path.name}")
-            self.log(f"[DONE] Zip file: {zip_path}")
-        else:
-            self.status_label.configure(text=f"Collection finished with {failed_count} failed item(s).")
-
-        # The Close button is always present; completion only enables it.
-        try:
-            self.close_btn.configure(state="normal", cursor="hand2")
-        except Exception:
-            pass
-        self._pump()
-        try:
-            self.root.mainloop()
-        except Exception:
-            pass
 
 def console_available() -> bool:
     """Return True when a writable console stdout exists.
@@ -2014,17 +2017,27 @@ def write_collection_status(
 
 
 def zip_output_folder(out_dir: Path) -> Path:
-    zip_path = out_dir.with_suffix(".zip")
-    temp_zip = zip_path.with_suffix(".zip.partial")
+    zip_path = out_dir.with_suffix('.zip')
+    temp_zip = zip_path.with_suffix('.zip.partial')
     try:
-        with zipfile.ZipFile(temp_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for file in out_dir.rglob("*"):
+        with zipfile.ZipFile(temp_zip, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+            for file in out_dir.rglob('*'):
+                check_cancel()
                 if file.is_file():
-                    zf.write(file, arcname=file.relative_to(out_dir))
-        with zipfile.ZipFile(temp_zip, "r") as zf:
-            bad_file = zf.testzip()
-            if bad_file:
-                raise OSError(f"ZIP verification failed: {bad_file}")
+                    with file.open('rb') as source, zf.open(str(file.relative_to(out_dir)).replace(os.sep, '/'), 'w', force_zip64=True) as target:
+                        while True:
+                            check_cancel()
+                            data = source.read(1024 * 1024)
+                            if not data:
+                                break
+                            target.write(data)
+        with zipfile.ZipFile(temp_zip, 'r') as zf:
+            for info in zf.infolist():
+                check_cancel()
+                with zf.open(info) as member:
+                    while member.read(1024 * 1024):
+                        check_cancel()
+        check_cancel()
         os.replace(temp_zip, zip_path)
     finally:
         if temp_zip.exists():
@@ -2045,139 +2058,86 @@ def normalize_status(ok: bool, detail: str) -> str:
 
 
 def create_output_dir(base_dir: Path | None = None) -> Path:
-    computer_name = socket.gethostname()
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     root = base_dir or Path.cwd()
-    out_dir = root / f"Driver_Logs_{computer_name}_{timestamp}"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    return out_dir
+    hostname = ''.join(c if c.isalnum() or c in '-_' else '_' for c in socket.gethostname())
+    prefix = f"Driver_Logs_{hostname}_{datetime.now():%Y%m%d_%H%M%S}_"
+    while True:
+        out_dir = Path(tempfile.mkdtemp(prefix=prefix, dir=str(root)))
+        if not out_dir.with_suffix('.zip').exists() and not out_dir.with_suffix('.zip.partial').exists():
+            return out_dir
+        out_dir.rmdir()
+
+
+def run_collection(mode: str, out_dir: Path, ui: CollectionProgressUI) -> None:
+    run_lines = [f'[OK] {APP_NAME} {APP_VERSION} started', f'[OK] Mode: {mode}']
+    statuses = {'PnP Device Status': 'NOT_COLLECTED'} if mode == 'default' else {}
+    run_log_path = out_dir / OUTPUT_FILES['Run Log']
+    computer_name = socket.gethostname()
+    timestamp_compact = datetime.now().strftime('%Y%m%d_%H%M%S')
+    zip_path = out_dir.with_suffix('.zip')
+    try:
+        collectors = build_collectors(mode)
+        for index, (name, collector) in enumerate(collectors, 1):
+            check_cancel()
+            ui.post('start', index, name)
+            run_lines.append(f'[RUN] {name}')
+            write_runlog(run_log_path, run_lines)
+            try:
+                ok, detail = collector(out_dir)
+            except Exception as exc:
+                ok, detail = False, f'{type(exc).__name__}: {exc}'
+            check_cancel()
+            statuses[name] = normalize_status(ok, detail)
+            run_lines.append(f'[OK] {name}' if ok else f'[FAIL] {name} ({detail})')
+            write_runlog(run_log_path, run_lines)
+            ui.post('step', index, name, ok, detail)
+        failed_count = sum(value not in {'OK', 'NOT_COLLECTED'} for value in statuses.values())
+        check_cancel()
+        statuses['Collection Status'] = 'OK'
+        statuses['Zip'] = 'OK'
+        run_lines.append('[OK] Collection finished; packaging ZIP')
+        write_collection_status(out_dir, computer_name, timestamp_compact, statuses)
+        write_runlog(run_log_path, run_lines)
+        ui.post('phase', 'Compressing and verifying ZIP...')
+        zip_output_folder(out_dir)
+        check_cancel()
+        shutil.rmtree(out_dir)
+        check_cancel()
+        ui.post('done', 'Collection complete', f'Done - {failed_count} failed. ZIP: {zip_path}', time.monotonic() - ui.started)
+    except CollectionCancelled:
+        failures = []
+        for target in (zip_path.with_suffix('.zip.partial'), zip_path):
+            try:
+                if target.exists():
+                    target.unlink()
+            except OSError as exc:
+                failures.append(f'{target}: {exc}')
+        try:
+            if out_dir.exists():
+                shutil.rmtree(out_dir)
+        except OSError as exc:
+            failures.append(f'{out_dir}: {exc}')
+        detail = 'Cancelled; collected data deleted.' if not failures else 'Cancelled, but cleanup failed: ' + '; '.join(failures)
+        ui.post('done', 'Collection cancelled', detail, time.monotonic() - ui.started)
+    except Exception as exc:
+        ui.post('done', 'Collection failed', f'{type(exc).__name__}: {exc}. Data retained at {out_dir}', time.monotonic() - ui.started)
 
 
 def main() -> int:
     global MODE_NAME
-
-    # Dowsing now has a dedicated GUI, so hide the legacy console window when possible.
     hide_console_window()
-
     mode = get_mode_from_args()
     if mode is None:
         mode = select_run_mode()
         if mode is None:
-            safe_print("[INFO] Dowsing cancelled.")
             return 0
         remember_mode_for_elevation(mode)
-
-    MODE_NAME = "Default (For Precog)" if mode == "default" else "Debug (Full Collection)"
+    MODE_NAME = 'Default (For Precog)' if mode == 'default' else 'Debug (Full Collection)'
     ensure_admin()
-
-    computer_name = socket.gethostname()
-    timestamp_compact = datetime.now().strftime("%Y%m%d_%H%M%S")
+    CANCEL_EVENT.clear()
     out_dir = create_output_dir()
-    run_log_path = out_dir / OUTPUT_FILES["Run Log"]
-
-    collectors = build_collectors(mode)
-
-    run_lines = [
-        f"[OK] {APP_NAME} {APP_VERSION} started",
-        f"[OK] Version: {APP_VERSION}",
-        f"[OK] Mode: {MODE_NAME}",
-        f"[OK] Collector count: {len(collectors)}",
-        f"[OK] ComputerName: {computer_name}",
-        f"[OK] Output folder: {out_dir}",
-        f"[OK] KeepOutputFolderAfterZip: {KEEP_OUTPUT_FOLDER_AFTER_ZIP}",
-        "[OK] Collecting logs, please wait...",
-    ]
-
-    statuses: Dict[str, str] = {}
-    if mode == "default":
-        statuses["PnP Device Status"] = "NOT_COLLECTED"
-    total_collectors = len(collectors)
-    progress_ui = CollectionProgressUI(MODE_NAME, total_collectors, out_dir)
-    progress_ui.log(f"[OK] Version: {APP_VERSION}")
-    progress_ui.log(f"[OK] Mode: {MODE_NAME}")
-    progress_ui.log(f"[OK] Collector count: {total_collectors}")
-    if mode == "default":
-        progress_ui.log("[SKIP] PnP Device Status (Debug only)")
-
-    for current_index, (display_name, collector) in enumerate(collectors, start=1):
-        print_progress(current_index, total_collectors, display_name)
-        progress_ui.start_step(current_index, display_name)
-
-        run_lines.append(f"[RUN] {display_name}")
-        write_runlog(run_log_path, run_lines)
-
-        try:
-            ok, detail = collector(out_dir)
-        except Exception as exc:
-            ok, detail = False, f"{type(exc).__name__}: {exc}"
-        status = normalize_status(ok, detail)
-        statuses[display_name] = status
-
-        if ok:
-            run_lines.append(f"[OK] {display_name}")
-        else:
-            run_lines.append(f"[FAIL] {display_name} ({detail})")
-
-        write_runlog(run_log_path, run_lines)
-        progress_ui.finish_step(current_index, display_name, ok, detail)
-
-    failed_count = sum(1 for value in statuses.values() if value not in {"OK", "NOT_COLLECTED"})
-    finish_progress(
-        f"[{total_collectors}/{total_collectors}] Log collection complete"
-        + (f" ({failed_count} failed)" if failed_count else "")
-    )
-
-    statuses["Collection Status"] = "OK"
-    statuses["Zip"] = "PENDING"
-    write_collection_status(out_dir, computer_name, timestamp_compact, statuses)
-
-    zip_path: Path | None = None
-    try:
-        zip_path = zip_output_folder(out_dir)
-        statuses["Zip"] = "OK"
-        run_lines.append("[OK] Compress Output Folder")
-    except Exception as exc:
-        statuses["Zip"] = "FAIL"
-        run_lines.append(f"[FAIL] Compress Output Folder ({exc})")
-
-    # Update status before the final zip rewrite so the zip contains Zip=OK/FAIL.
-    write_collection_status(out_dir, computer_name, timestamp_compact, statuses)
-    write_runlog(run_log_path, run_lines)
-
-    if zip_path and zip_path.exists():
-        zip_path = zip_output_folder(out_dir)
-        run_lines.append("")
-        run_lines.append(f"[DONE] Zip file: {zip_path}")
-
-        if not KEEP_OUTPUT_FOLDER_AFTER_ZIP:
-            try:
-                shutil.rmtree(out_dir)
-                run_lines.append(f"[OK] Removed output folder: {out_dir}")
-            except Exception as exc:
-                run_lines.append(f"[FAIL] Remove output folder ({exc})")
-        else:
-            run_lines.append(f"[DONE] Output folder: {out_dir}")
-    else:
-        run_lines.append("")
-        run_lines.append(f"[DONE] Output folder: {out_dir}")
-
-    # If the folder was removed, write the final run log into a small sidecar txt next to zip only when needed.
-    if out_dir.exists():
-        write_runlog(run_log_path, run_lines)
-    elif zip_path:
-        sidecar_log = zip_path.with_suffix(".RunLog.txt")
-        sidecar_log.write_text("\n".join(run_lines) + "\n", encoding="utf-8")
-
-    safe_print("=" * 60)
-    if zip_path and zip_path.exists():
-        safe_print(f"[DONE] Zip file: {zip_path}")
-        if not KEEP_OUTPUT_FOLDER_AFTER_ZIP:
-            safe_print("[DONE] Output folder removed; only ZIP is kept.")
-    else:
-        safe_print(f"[DONE] Output folder: {out_dir}")
-    safe_print("=" * 60)
-
-    progress_ui.finish(zip_path, failed_count)
+    ui = CollectionProgressUI(MODE_NAME, len(build_collectors(mode)), out_dir)
+    ui.run(lambda: run_collection(mode, out_dir, ui))
     return 0
 
 

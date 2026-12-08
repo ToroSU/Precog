@@ -48,5 +48,80 @@ class CollectionTests(unittest.TestCase):
                 self.assertEqual(archive.namelist(), ['_OSVersion.txt'])
                 self.assertEqual(archive.testzip(), None)
 
+
+class WorkerTests(unittest.TestCase):
+    class UI:
+        def __init__(self):
+            import time
+            self.started = time.monotonic()
+            self.messages = []
+        def post(self, kind, *args):
+            self.messages.append((kind, args))
+
+    def setUp(self):
+        dowsing.CANCEL_EVENT.clear()
+    def tearDown(self):
+        dowsing.CANCEL_EVENT.clear()
+
+    def test_success_keeps_only_verified_zip(self):
+        import zipfile
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as root:
+            output = Path(root) / 'capture'
+            output.mkdir()
+            def collect(folder):
+                (folder / '_OSVersion.txt').write_text('sample')
+                return True, 'OK'
+            ui = self.UI()
+            with patch.object(dowsing, 'build_collectors', return_value=[('OS Version', collect)]):
+                dowsing.run_collection('default', output, ui)
+            self.assertFalse(output.exists())
+            with zipfile.ZipFile(output.with_suffix('.zip')) as z:
+                self.assertIsNone(z.testzip())
+                self.assertIn('_CollectionStatus.txt', z.namelist())
+            self.assertEqual(ui.messages[-1][1][0], 'Collection complete')
+
+    def test_cancel_deletes_only_current_run(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as root:
+            output = Path(root) / 'capture'
+            output.mkdir()
+            other = Path(root) / 'other.txt'
+            other.write_text('keep')
+            def collect(folder):
+                (folder / 'partial.txt').write_text('temporary')
+                dowsing.CANCEL_EVENT.set()
+                return True, 'OK'
+            ui = self.UI()
+            with patch.object(dowsing, 'build_collectors', return_value=[('test', collect)]):
+                dowsing.run_collection('default', output, ui)
+            self.assertFalse(output.exists())
+            self.assertFalse(output.with_suffix('.zip').exists())
+            self.assertEqual(other.read_text(), 'keep')
+            self.assertEqual(ui.messages[-1][1][0], 'Collection cancelled')
+
+    def test_zip_failure_preserves_collected_files(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as root:
+            output = Path(root) / 'capture'
+            output.mkdir()
+            def collect(folder):
+                (folder / 'data.txt').write_text('keep')
+                return True, 'OK'
+            ui = self.UI()
+            with patch.object(dowsing, 'build_collectors', return_value=[('test', collect)]), patch.object(dowsing, 'zip_output_folder', side_effect=OSError('archive failure')):
+                dowsing.run_collection('default', output, ui)
+            self.assertEqual((output / 'data.txt').read_text(), 'keep')
+            self.assertEqual(ui.messages[-1][1][0], 'Collection failed')
+
+    def test_child_process_is_interrupted(self):
+        import sys, threading, time
+        timer = threading.Timer(0.5, dowsing.CANCEL_EVENT.set)
+        timer.start()
+        start = time.monotonic()
+        try:
+            with self.assertRaises(dowsing.CollectionCancelled):
+                dowsing.cancellable_run([sys.executable, '-c', 'import time; time.sleep(30)'], timeout=35)
+        finally:
+            timer.cancel()
+        self.assertLess(time.monotonic() - start, 10)
+
 if __name__ == '__main__':
     unittest.main()
