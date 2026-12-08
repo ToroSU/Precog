@@ -2,6 +2,8 @@
 
 A lightweight driver / device diagnostic toolkit for Windows platforms.
 
+Dowsing v0.2.1 preview is the current root collector. See [DOWSING.md](DOWSING.md) for usage, Windows builds, and current limitations.
+
 ---
 
 ## Overview
@@ -17,7 +19,7 @@ This project consists of two tools:
   - Problem detection (PnP / Non-WHQL / No Device)
 
 ### Dowsing (Collector)
-- PowerShell-based log collection tool
+- Python and PowerShell-based log collection tool
 - Designed for frontline / remote debugging
 - One-click execution to collect system information
 - Outputs structured logs for Precog analysis
@@ -47,11 +49,11 @@ Use **Precog** to visualize
 1. Run Dowsing on target machine:
 
     ```powershell
-    Dowsing_v1.0.ps1
+    python Dowsing.py
     ```
 
 2. Collect output logs (zip / folder)  
-3. Open Precog (`Precog_v1.0.html`)  
+3. Open Precog (`Precog.html`)  
 4. Drag logs into browser  
 5. Analyze results  
 
@@ -97,8 +99,10 @@ Inspired by:
 ## Project Structure
 ```
 Precog/
-├─ Precog_v1.0.html # Viewer
-├─ Dowsing_v1.0.ps1 # Collector
+├─ Precog.html # Viewer
+├─ Dowsing.py # Collector
+├─ DOWSING.md # Collector usage and limitations
+├─ test_dowsing.py # Collector tests
 ├─ README.md
 └─ .gitignore
 ```
@@ -117,7 +121,7 @@ Precog/
 
 ## Status
 
-Current version: **v1.0**
+Dowsing: **v0.2.1 preview**; Precog: legacy repository version (see releases for later builds).
 
 - Basic workflow complete  
 - Core driver analysis implemented  

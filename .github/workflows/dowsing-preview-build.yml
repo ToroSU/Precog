@@ -1,7 +1,7 @@
 name: Build Dowsing preview
 on:
   push:
-    branches: [dowsing-rework-preview]
+    branches: [main, dowsing-promote-main]
   workflow_dispatch:
 jobs:
   build:
@@ -16,13 +16,11 @@ jobs:
       - name: Install build tool
         run: python -m pip install pyinstaller==6.17.0
       - name: Run tests
-        working-directory: dowsing-preview
         run: python -m unittest -v test_dowsing.py
       - name: Build EXE
-        working-directory: dowsing-preview
         run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name Dowsing-preview Dowsing.py
       - uses: actions/upload-artifact@v4
         with:
           name: Dowsing-preview-Windows
-          path: dowsing-preview/dist/Dowsing-preview.exe
+          path: dist/Dowsing-preview.exe
           if-no-files-found: error
