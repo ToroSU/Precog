@@ -16,6 +16,7 @@
 <link rel="stylesheet" href="./assets/css/settings.css" />
 <link rel="stylesheet" href="./assets/css/studio.css" />
 <link rel="stylesheet" href="./assets/css/ui-revision.css">
+  <link rel="stylesheet" href="./assets/css/rework.css" />
 </head>
 <body class="bg-slate-100 text-slate-800">
   <div id="app" class="nx-app">
@@ -26,8 +27,8 @@
     <input id="folderInput" type="file" webkitdirectory directory multiple hidden @change="handleBatchUpload">
     <input id="logInput" type="file" multiple accept=".evtx,.dmp,.mdmp,.html,.json,.txt,.xml,.wer" hidden @change="handleBatchUpload">
     <input id="zipInput" type="file" accept=".zip,application/zip" hidden @change="handleZipUpload">
-    <header class="nx-header"><div class="nx-brand"><span class="nx-mark">P</span><div class="nx-brand-name"><strong>Precog</strong><small>v2.0.261016.2</small></div></div><div v-if="hasData" class="nx-identity"><strong>{{systemHeadline.model||systemSummary.ComputerName||'尚無機台識別'}}</strong><span>{{systemHeadline.sku||studio.scopeLabel.value}} · {{loadedSourceName}}</span></div><div class="nx-header-actions"><button class="nx-button" @click="toggleTheme">{{darkTheme?'☀ 淺色':'☾ 深色'}}</button></div></header>
-    <section v-if="!hasData" class="nx-welcome"><div class="nx-drop-zone"><div class="nx-drop-icon" aria-hidden="true">👁️</div><h1>Drop files here</h1><div class="nx-welcome-actions"><button class="nx-primary" @click="openZipPicker">Open ZIP</button><button class="nx-button" @click="openLogPicker">Open Logs</button><button class="nx-button" @click="openFolderPicker">Open Folder</button></div></div></section>
+    <header class="nx-header"><div class="nx-brand"><span class="nx-mark">P</span><div class="nx-brand-name"><strong>Precog</strong><small>v2.0.261016.2 · rework preview</small></div></div><div v-if="hasData" class="nx-identity"><strong>{{systemHeadline.model||systemSummary.ComputerName||'尚無機台識別'}}</strong><span>{{systemHeadline.sku||studio.scopeLabel.value}} · {{loadedSourceName}}</span></div><div class="nx-header-actions"><button class="nx-button" @click="toggleTheme">{{darkTheme?'☀ 淺色':'☾ 深色'}}</button></div></header>
+    <section v-if="!hasData" class="nx-welcome rework-welcome"><div class="rework-welcome-inner"><div class="rework-eyebrow">SYSTEM SNAPSHOT · DIAGNOSTICS</div><h1>看見當時的系統狀態</h1><p class="rework-intro">開啟 Dowsing Log，快速檢視機台資訊、驅動與診斷證據。</p><div class="nx-drop-zone rework-drop"><div class="rework-drop-icon" aria-hidden="true">↧</div><h2>拖放 Log 到這裡</h2><p>支援 Dowsing ZIP、Log 檔案或資料夾</p><div class="nx-welcome-actions"><button class="nx-primary" @click="openZipPicker">選擇 ZIP</button><button class="nx-button" @click="openLogPicker">選擇 Log</button><button class="nx-button" @click="openFolderPicker">選擇資料夾</button></div></div><p class="rework-hint">Default 適合查看系統快照 · Debug 可提供更多診斷資料</p></div></section>
     <template v-else>
       <div class="nx-layout"><aside class="nx-sidebar"><div class="nx-mode-switch" aria-label="工作區"><button :class="{active:!studio.isDebug.value}" @click="studio.switchMode(false)">▦　Machine View</button><button :class="{active:studio.isDebug.value}" @click="studio.switchMode(true)">◉　Debug</button></div><hr class="nx-mode-divider"><nav v-if="!studio.isDebug.value" class="nx-nav"><button v-for="item in studio.machineTabs" :class="{active:selectedPanel===item.id}" @click="selectedPanel=item.id; if(item.id==='overview') selectedOem=null">{{item.label}}</button></nav><nav v-else class="nx-nav"><button :class="{active:selectedPanel==='investigate'}" @click="selectedPanel='investigate'">Findings</button><button :class="{active:selectedPanel==='debug'}" @click="selectedPanel='debug'">Evidence</button></nav><div class="nx-sidebar-bottom"><details class="nx-more"><summary title="更多功能" aria-label="更多功能">•••</summary><div><button class="nx-button" @click="studio.openSources">來源與收集結果</button><button class="nx-button" :disabled="importing||localDump.busy.value" @click="localDump.exportZip">儲存案件 ZIP</button></div></details><button class="nx-reload" :disabled="importing||localDump.busy.value" @click="resetTool">Reload</button></div></aside><main class="nx-main">
       <section v-if="selectedPanel==='machineHome'" class="nx-home nx-scroll space-y-4"><div class="nx-page-heading"><h1>Overview</h1><div class="nx-capture"><span>收集時間</span><strong>{{systemInfoGeneratedTime==='N/A'?'未提供':systemInfoGeneratedTime}}</strong></div></div>          <section id="system-section-snapshot" class="pc-section-shell scroll-mt-4">
@@ -55,13 +56,13 @@
             </div>
             <div id="system-section-devices" class="pc-section-shell scroll-mt-4">
               <div class="pc-section-heading flex items-center justify-between gap-3">
-                <div><h2>Device Attention</h2></div>
-                <div class="flex gap-2">
+                <div><h2>Attention</h2></div>
+                <div v-if="attentionTab==='Device'" class="flex gap-2">
                   <button @click="selectedProblemTab='problem'" :class="['px-3 py-2 rounded-xl border text-xs font-bold', selectedProblemTab==='problem' ? 'bg-red-600 text-white border-red-600' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50']">Problem ({{ problemDevicesCombined.length }})</button>
                   <button @click="selectedProblemTab='ghost'" :class="['px-3 py-2 rounded-xl border text-xs font-bold', selectedProblemTab==='ghost' ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50']">Ghost ({{ ghostDevices.length }})</button>
                 </div>
               </div>
-              <div class="pc-section-body"><div v-if="selectedProblemTab==='problem'">
+              <div class="pc-section-body"><div class="rework-attention-tabs" role="tablist" aria-label="Attention categories"><button v-for="tab in ['Device','BSOD','Abnormal']" :key="tab" @click="attentionTab=tab" :class="{active:attentionTab===tab}" :aria-selected="attentionTab===tab" role="tab">{{tab}}</button></div><template v-if="attentionTab==='Device'"><p v-if="!fullDeviceList.length && !problemDevicesCombined.length && !ghostDevices.length" class="rework-empty">未載入可辨識的裝置資料，無法判斷裝置狀態。</p><template v-else><div v-if="selectedProblemTab==='problem'">
                 <div v-if="problemDevicesCombined.length" class="space-y-2 max-h-[220px] overflow-y-auto custom-scrollbar pr-1">
                   <div v-for="(pd,idx) in problemDevicesCombined.slice(0,5)" :key="idx" class="rounded-xl border border-red-200 bg-red-50 p-3">
                     <div class="font-black text-sm">{{ pd.name || pd.description || pd.FriendlyName || 'Unknown Device' }}</div>
@@ -79,7 +80,7 @@
                 </div>
                 <div v-else class="rounded-2xl border border-slate-200 bg-slate-50 p-5 text-slate-600 font-bold">目前沒有偵測到 Ghost Device。</div>
               </div>
-              <button @click="selectedPanel='deviceManager'" class="mt-4 text-xs font-bold text-blue-600 hover:underline">View All Devices →</button>
+              <button @click="selectedPanel='deviceManager'" class="mt-4 text-xs font-bold text-blue-600 hover:underline">View All Devices →</button></template></template><template v-else-if="attentionTab==='BSOD'"><p v-if="!debug.isLoaded('events')" class="rework-empty">未載入可解析的事件資料，無法判斷 BSOD 紀錄。</p><template v-else><p class="rework-empty">已載入事件中辨識到 {{triage.bugchecks.value.length}} 筆 BugCheck 紀錄；結果受收集範圍限制。</p><button v-if="triage.bugchecks.value.length" class="rework-link" @click="triage.scope.value='BSOD';triage.tab.value='events';selectedPanel='debug'">查看相關事件 →</button></template></template><template v-else><p v-if="!debug.isLoaded('events')" class="rework-empty">未載入可解析的事件資料，無法檢視事件線索。</p><template v-else><p class="rework-empty">已載入事件中有 {{debug.events.value.filter(e=>['1','2'].includes(String(e.level))).length}} 筆 Critical／Error；事件不代表已確認的故障。</p><button class="rework-link" @click="triage.tab.value='events';selectedPanel='debug'">查看事件 →</button></template></template>
               </div>
             </div>
           </section>
@@ -127,7 +128,7 @@
             <div class="flex flex-wrap items-center gap-2 xl:justify-end">
               <template v-if="deviceManagerView!=='hardware'">
                 <div class="relative w-[240px] max-w-full">
-                  <input ref="deviceFilterInput" v-model.trim="deviceKeyword" placeholder="Filter device / HWID / driver" class="w-full rounded-xl border px-3 py-2 pr-10 text-sm outline-none focus:ring-2 focus:ring-blue-200">
+                  <input ref="deviceFilterInput" v-model.trim="deviceKeyword" placeholder="Filter device / HWID / driver / version" class="w-full rounded-xl border px-3 py-2 pr-10 text-sm outline-none focus:ring-2 focus:ring-blue-200">
                   <button v-if="deviceKeyword" type="button" @click="clearDeviceFilter" aria-label="Clear device filter" title="Clear filter" class="absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-200 text-sm font-bold leading-none text-slate-500 transition-colors hover:bg-slate-300 hover:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-200">×</button>
                 </div>
                 <button @click="deviceOnlyProblem=!deviceOnlyProblem" :class="['px-3 py-2 rounded-xl border text-xs font-bold', deviceOnlyProblem ? 'bg-red-600 text-white border-red-600' : 'bg-white text-slate-700 hover:bg-slate-50']">Problems only</button>
@@ -404,7 +405,7 @@
         </div>
       </div>
 
-      <div v-else-if="selectedPanel==='platform'" class="flex-1 min-h-0 bg-white rounded-3xl shadow-sm border border-slate-200 overflow-y-auto custom-scrollbar p-4 space-y-4">
+      <div v-else-if="selectedPanel==='platform'" class="rework-power flex-1 min-h-0 bg-white rounded-3xl shadow-sm border border-slate-200 overflow-y-auto custom-scrollbar p-4 space-y-4">
 <h1 class="text-xl font-bold">System Power</h1>
         <section class="grid grid-cols-1 xl:grid-cols-2 gap-4">
           <div class="rounded-2xl border border-slate-200 bg-white p-4">
@@ -430,6 +431,7 @@
           </div>
         </section>
 
+        <div class="rework-power-bottom">
         <section class="rounded-2xl border border-slate-200 bg-white p-4">
           <div class="flex items-center justify-between gap-3 mb-3">
             <div>
@@ -438,7 +440,7 @@
             </div>
             <div class="nx-power-help"><span v-if="!(rawPowerCfgLastWake || rawPowerCfgWakeArmed)" class="text-xs">未收集</span><details class="nx-info"><summary aria-label="說明">ⓘ</summary><div>最近一次喚醒來源，以及允許喚醒系統的裝置。</div></details></div>
           </div>
-          <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+          <div class="grid grid-cols-1 gap-4">
             <div class="rounded-xl border border-slate-200 bg-slate-50 p-3">
               <div class="text-xs font-black uppercase tracking-widest text-slate-500 mb-2">Last Wake Source</div>
               <pre class="text-xs max-h-[220px] overflow-auto custom-scrollbar whitespace-pre-wrap">{{ rawPowerCfgLastWake || 'Not available in the loaded source.' }}</pre>
@@ -450,7 +452,7 @@
           </div>
         </section>
 
-<section class="nx-report-links rounded-2xl border p-4"><h3 class="pc-subsection-title">Power Reports</h3><div><strong>SleepStudy</strong><button v-if="debug.sleepReports.value.length" class="nx-button" @click="triage.clearLink();triage.tab.value='sleep';selectedPanel='debug'">查看 ↗</button><span v-else>未收集</span></div><div><strong>Energy Report</strong><button v-if="rawEnergyReportText" class="nx-button" @click="$refs.energyReport.showModal()">開啟報告 ↗</button><span v-else>未收集</span></div></section><dialog ref="energyReport" class="nx-energy-dialog"><header><h2>Energy Report</h2><button class="nx-button" @click="$refs.energyReport.close()">關閉</button></header><iframe title="Energy Report 原始報告" sandbox="" referrerpolicy="no-referrer" :srcdoc="safeEnergyReport"></iframe></dialog>
+<section class="nx-report-links rounded-2xl border p-4"><h3 class="pc-subsection-title">Power Reports</h3><div><strong>SleepStudy</strong><button v-if="debug.sleepReports.value.length" class="nx-button" @click="triage.clearLink();triage.tab.value='sleep';selectedPanel='debug'">查看 ↗</button><span v-else>未收集</span></div><div><strong>Energy Report</strong><button v-if="rawEnergyReportText" class="nx-button" @click="$refs.energyReport.showModal()">開啟報告 ↗</button><span v-else>未收集</span></div></section></div><dialog ref="energyReport" class="nx-energy-dialog"><header><h2>Energy Report</h2><button class="nx-button" @click="$refs.energyReport.close()">關閉</button></header><iframe title="Energy Report 原始報告" sandbox="" referrerpolicy="no-referrer" :srcdoc="safeEnergyReport"></iframe></dialog>
       </div>
 
       <div v-else-if="selectedPanel==='apps'" class="flex-1 min-h-0 bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden flex flex-col">
@@ -459,13 +461,7 @@
             <h2 class="text-lg font-black text-slate-900">Installed Apps</h2>
             
           </div>
-          <div class="grid grid-cols-2 md:grid-cols-4 gap-2 lg:w-[620px] shrink-0" aria-label="Apps overview summary">
-            <div v-for="card in appsOverviewCards" :key="card.title" class="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 min-w-0">
-              <div class="text-[9px] uppercase tracking-wide font-black text-slate-400 truncate">{{ card.title.replace(' Applications', '') }}</div>
-              <div class="text-base leading-tight font-black text-slate-900 mt-0.5">{{ card.count }}</div>
-              <div class="hidden 2xl:block text-[9px] text-slate-400 mt-0.5 truncate">{{ card.subtitle }}</div>
-            </div>
-          </div>
+
         </div>
 
         <div class="flex-1 min-h-0 overflow-hidden p-4 flex flex-col gap-4">
@@ -541,7 +537,7 @@
                     <th class="px-4 py-3">Application</th>
                     <th class="px-4 py-3">Version</th>
                     <th class="px-4 py-3">Publisher</th>
-                    <th class="px-4 py-3">Source</th>
+                    <th class="px-4 py-3" title="Win32：傳統桌面程式；Appx：套件式應用；Provisioned：Windows 預先配置套件">Source ⓘ</th>
                     <th class="px-4 py-3">Package / Location</th>
                   </tr>
                 </thead>
@@ -554,7 +550,7 @@
                     <td class="px-4 py-3 text-slate-600 whitespace-nowrap"><copy-value :value="app.version || 'N/A'"></copy-value></td>
                     <td class="px-4 py-3">
                       <span class="inline-flex px-2 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-black" :title="app.rawPublisher || app.displayPublisher">{{ app.displayPublisher || 'Other / Unknown' }}</span>
-                      <div v-if="app.rawPublisher && app.rawPublisher !== app.displayPublisher" class="text-[10px] text-slate-400 mt-1 max-w-[260px] truncate" :title="app.rawPublisher">Raw publisher preserved</div>
+                      <div v-if="app.rawPublisher && app.rawPublisher !== app.displayPublisher" class="text-[10px] text-slate-400 mt-1 max-w-[260px] truncate" :title="app.rawPublisher">原始發行者資訊 ⓘ</div>
                     </td>
                     <td class="px-4 py-3"><span class="px-2 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-black whitespace-nowrap">{{ app.source }}</span></td>
                     <td class="px-4 py-3 text-xs text-slate-500 break-all max-w-[520px]" :title="app.packageName || app.installLocation || ''">{{ app.packageName || app.installLocation || 'N/A' }}</td>
