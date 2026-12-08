@@ -1,6 +1,6 @@
 # Dowsing 0.2.1 preview
 
-This is an experimental Windows collector based on the repository's earlier Dowsing implementation, not a replacement for Dowsing v26.10.5.3. The existing Precog and Dowsing on main remain unchanged.
+This is the current repository collector, based on its earlier Dowsing implementation. It remains a preview and does not yet have feature parity with Dowsing v26.10.5.3.
 
 ## Start
 
@@ -11,7 +11,7 @@ Default gathers system, devices, drivers, applications and power summaries. Debu
 ## Limitations
 
 - Preview: full Windows collection and Precog v2.0 import have not yet been validated end to end. Do not replace your current working collector.
-- No EXE is included. A future release requires building and validating a Windows executable.
+- Windows EXE builds are available as GitHub Actions artifacts; full end-to-end validation remains pending.
 - Does not yet reproduce v26.10.5.3 Debug profiles, PrecogJson conversion, full debug evidence categories, or package-size limits. Raw EVTX is collected in Debug but this preview does not convert it to Precog JSON.
 - WER scanning covers machine-wide ReportArchive/ReportQueue only; existing files can be absent or inaccessible. A missing report is not proof an incident did not occur.
 - Collection can take several minutes and may contain identifying and sensitive information. Do not commit actual output. If cleanup fails, the interface shows the affected path.
