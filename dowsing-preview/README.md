@@ -1,10 +1,10 @@
-# Dowsing 0.2.0 preview
+# Dowsing 0.2.1 preview
 
 This is an experimental Windows collector based on the repository's earlier Dowsing implementation, not a replacement for Dowsing v26.10.5.3. The existing Precog and Dowsing on main remain unchanged.
 
 ## Start
 
-Requires Windows and Python 3.10 or newer with Tkinter. Run python Dowsing.py from a writable directory. Select Default or Debug; administrator approval is requested. A verified ZIP is left beside the working directory. The collected folder is removed on success; on cancellation the current run is removed. If packaging fails, the folder is retained. Review files before sharing.
+Requires Windows and Python 3.10 or newer with Tkinter. Run python Dowsing.py from a writable directory. Select Default or Debug; administrator approval is requested. A verified ZIP named Logs_<WindowsAccount>_<YYMMDD_HHMM>.zip is left beside the working directory; a numeric suffix prevents overwriting a previous capture. The collected folder is removed on success; on cancellation the current run is removed. If packaging fails, the folder is retained. Review files before sharing.
 
 Default gathers system, devices, drivers, applications and power summaries. Debug adds extra reports, event logs, OEM INF, SetupAPI, device status and existing machine-wide WER reports. Reports use short names and DebugEvidence/WER-manifest.json records the source and individual errors. The original WER files are not modified.
 

@@ -111,6 +111,23 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual((output / 'data.txt').read_text(), 'keep')
             self.assertEqual(ui.messages[-1][1][0], 'Collection failed')
 
+    def test_output_name_uses_account_and_minute_and_avoids_overwrite(self):
+        from datetime import datetime
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as root:
+            root = Path(root)
+            fixed_time = datetime(2026, 12, 8, 15, 5)
+            with patch.object(dowsing, 'datetime') as clock, patch.object(dowsing.getpass, 'getuser', return_value='TestComputer'):
+                clock.now.return_value = fixed_time
+                first = dowsing.create_output_dir(root)
+                second = dowsing.create_output_dir(root)
+                self.assertEqual(first.name, 'Logs_TestComputer_261208_1505')
+                self.assertEqual(second.name, 'Logs_TestComputer_261208_1505_2')
+                first.rmdir()
+                (root / (first.name + '.zip')).write_text('previous')
+                third = dowsing.create_output_dir(root)
+                self.assertEqual(third.name, 'Logs_TestComputer_261208_1505_3')
+                self.assertEqual((root / (first.name + '.zip')).read_text(), 'previous')
+
     def test_child_process_is_interrupted(self):
         import sys, threading, time
         timer = threading.Timer(0.5, dowsing.CANCEL_EVENT.set)

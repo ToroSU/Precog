@@ -1,4 +1,5 @@
 import ctypes
+import getpass
 import threading
 import queue
 import time
@@ -23,8 +24,8 @@ from typing import Callable, Dict, List, Tuple
 
 
 APP_NAME = "Dowsing"
-APP_VERSION = "v0.2.0-preview"
-MODE_NAME = "Default (For Precog)"
+APP_VERSION = "v0.2.1-preview"
+MODE_NAME = "Default"
 KEEP_OUTPUT_FOLDER_AFTER_ZIP = False  # False = only keep the .zip file if compression succeeds.
 HIDE_CONSOLE_WHEN_GUI = True  # Hide the legacy console when the Tkinter UI is available.
 
@@ -2059,13 +2060,22 @@ def normalize_status(ok: bool, detail: str) -> str:
 
 def create_output_dir(base_dir: Path | None = None) -> Path:
     root = base_dir or Path.cwd()
-    hostname = ''.join(c if c.isalnum() or c in '-_' else '_' for c in socket.gethostname())
-    prefix = f"Driver_Logs_{hostname}_{datetime.now():%Y%m%d_%H%M%S}_"
-    while True:
-        out_dir = Path(tempfile.mkdtemp(prefix=prefix, dir=str(root)))
-        if not out_dir.with_suffix('.zip').exists() and not out_dir.with_suffix('.zip.partial').exists():
-            return out_dir
-        out_dir.rmdir()
+    account = ''.join(c if c.isalnum() or c in '-_' else '_' for c in getpass.getuser()).strip(' ._') or 'User'
+    stem = f"Logs_{account}_{datetime.now():%y%m%d_%H%M}"
+    for index in range(1, 10000):
+        name = stem if index == 1 else f'{stem}_{index}'
+        out_dir = root / name
+        if out_dir.with_suffix('.zip').exists() or out_dir.with_suffix('.zip.partial').exists():
+            continue
+        try:
+            out_dir.mkdir()
+        except FileExistsError:
+            continue
+        if out_dir.with_suffix('.zip').exists() or out_dir.with_suffix('.zip.partial').exists():
+            out_dir.rmdir()
+            continue
+        return out_dir
+    raise FileExistsError('Unable to find an unused output name')
 
 
 def run_collection(mode: str, out_dir: Path, ui: CollectionProgressUI) -> None:
@@ -2132,7 +2142,7 @@ def main() -> int:
         if mode is None:
             return 0
         remember_mode_for_elevation(mode)
-    MODE_NAME = 'Default (For Precog)' if mode == 'default' else 'Debug (Full Collection)'
+    MODE_NAME = 'Default' if mode == 'default' else 'Debug (Full Collection)'
     ensure_admin()
     CANCEL_EVENT.clear()
     out_dir = create_output_dir()
