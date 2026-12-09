@@ -1128,7 +1128,7 @@ createApp({
           const lower = entry.name.toLowerCase();
           if (!/\.(txt|csv|json|html|inf|log|xml|wer)$/i.test(lower)) continue;
           if (entry._data?.uncompressedSize > 30_000_000) { debug.errors.value.push({source:entry.name,reason:'文字檔超過 30 MB，未展開'}); continue; }
-          try{const text = await entry.async('text');parseLoadedFile(entry.name, text);}catch(e){debug.errors.value.push({source:entry.name,reason:'解析失敗：'+e.message});}
+          try{const text = /\.wer$/i.test(lower) ? decodeEvidenceText(await entry.async('arraybuffer'), entry.name) : await entry.async('text');parseLoadedFile(entry.name, text);}catch(e){debug.errors.value.push({source:entry.name,reason:'解析失敗：'+e.message});}
         }
       } catch (err) {
         console.error('ZIP parse error', err);
@@ -1187,6 +1187,14 @@ createApp({
       } catch (err) { debug.errors.value.push({source:fileName,reason:'解析失敗：'+err.message}); }
     }
 
+    function decodeEvidenceText(bytes, name) {
+      if (!/\.wer$/i.test(name)) return new TextDecoder('utf-8').decode(bytes);
+      const a = new Uint8Array(bytes);
+      if (a[0]===0xff && a[1]===0xfe) return new TextDecoder('utf-16le').decode(a);
+      if (a[0]===0xfe && a[1]===0xff) return new TextDecoder('utf-16be').decode(a);
+      return new TextDecoder('utf-8').decode(a);
+    }
+
     async function processFiles(files) {
       const paths=files.map(f=>f.webkitRelativePath||f.name);
       debug.standalone.value=!paths.some(p=>/_packagemanifest\.json$/i.test(p));
@@ -1200,7 +1208,7 @@ createApp({
         if(/\.(dmp|mdmp)$/i.test(name)){if(file.size>100000000)debug.errors.value.push({source:name,reason:'超過 100 MB，請按「開啟大型 Dump」直接選取原檔。'});continue;}
         if(!/\.(txt|csv|json|html|inf|log|xml|wer)$/i.test(name))continue;
         if(file.size>30000000)throw Error('文字檔超過 30 MB，未展開');
-        parseLoadedFile(name,await file.text());
+        parseLoadedFile(name,/\.wer$/i.test(name) ? decodeEvidenceText(await file.arrayBuffer(), name) : await file.text());
        }catch(e){debug.errors.value.push({source:name,reason:e.message});}
       }
       debug.consoleUi.tab.value=files.some(f=>/\.(dmp|mdmp)$|dumpanalysis\.json$/i.test(f.name))?'dumps':files.some(f=>/\.evtx$/i.test(f.name))?'events':debug.sleepHtml.value?'sleep':'events';

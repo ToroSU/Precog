@@ -125,6 +125,21 @@
       return array(reliability.value?.records).map(r=>{const e=lookup.get(key(r));return {...r,match:e&&Math.abs(Date.parse(e.time_utc)-Date.parse(r.time_utc))<1000?{...e,summary:window.PrecogInterpret.event(e)}:null};});
     });
     const consoleUi = window.PrecogConsole.create(Vue,{events,dumps,werSummaries,sleepHtml,selectedProfiles,standalone});
-    return {gapGroups,sleepReports,selectSleep,selectedSleep,importHistory,isLoaded,standalone,sleepHtml,dumpAnalysis,analysisRecords,analysisGroups,analysisFor,reliability,reliabilityRows,consoleUi,crashControl,crashMode,bsodGuide,sleepSummary,selectedProfiles,focus,incidents,werSummaries,chosen,nearby,dumpStatus,dumpSearches,docs,errors,query,category,page,selected,loading,accept,events,wers,dumps,gaps,findings,filtered,pages,visible,fmtBytes,downloadReport,hasPath,index,packageRecords};
+    const reliabilityDay = ref('');
+    const reliabilityDays = computed(() => {
+      const doc = reliability.value;
+      if (!doc) return [];
+      const day = t => { const v=consoleUi.time(t); return /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0,10) : ''; };
+      const groups = new Map();
+      const ensure = key => {if(key && !groups.has(key))groups.set(key,{date:key,records:[],metric:null});return groups.get(key);};
+      const start=day(doc.window_start_utc), end=day(doc.window_end_utc);
+      if(start&&end){let n=Date.parse(start+'T00:00:00Z'), last=Date.parse(end+'T00:00:00Z');for(let i=0;n<=last&&i<93;i++,n+=86400000)ensure(new Date(n).toISOString().slice(0,10));}
+      for(const row of reliabilityRows.value){const g=ensure(day(row.time_utc));if(g)g.records.push(row);}
+      for(const row of array(doc.stability_metrics?.records)){const g=ensure(day(row.time_utc));const n=Number(row.index);if(g&&row.index!=null&&Number.isFinite(n)&&n>=1&&n<=10)g.metric=n;}
+      return [...groups.values()].sort((a,b)=>a.date.localeCompare(b.date));
+    });
+    const reliabilitySelectedDay = computed(()=>reliabilityDays.value.find(d=>d.date===reliabilityDay.value)||[...reliabilityDays.value].reverse().find(d=>d.records.length)||reliabilityDays.value[reliabilityDays.value.length-1]||null);
+    Vue.watch(()=>[consoleUi.tab.value,reliabilitySelectedDay.value?.date],()=>Vue.nextTick(()=>{if(consoleUi.tab.value==='reliability')document.querySelector('.rel-day.selected')?.scrollIntoView({block:'nearest',inline:'nearest'});}));
+    return {reliabilityDay,reliabilityDays,reliabilitySelectedDay,gapGroups,sleepReports,selectSleep,selectedSleep,importHistory,isLoaded,standalone,sleepHtml,dumpAnalysis,analysisRecords,analysisGroups,analysisFor,reliability,reliabilityRows,consoleUi,crashControl,crashMode,bsodGuide,sleepSummary,selectedProfiles,focus,incidents,werSummaries,chosen,nearby,dumpStatus,dumpSearches,docs,errors,query,category,page,selected,loading,accept,events,wers,dumps,gaps,findings,filtered,pages,visible,fmtBytes,downloadReport,hasPath,index,packageRecords};
   }};
 })();
