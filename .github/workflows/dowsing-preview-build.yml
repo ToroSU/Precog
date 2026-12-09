@@ -1,7 +1,7 @@
 name: Build Dowsing preview
 on:
   push:
-    branches: [main, dowsing-promote-main]
+    branches: [main, dowsing-promote-main, dowsing-event-json]
   workflow_dispatch:
 jobs:
   build:
@@ -16,6 +16,8 @@ jobs:
       - name: Install build tool
         run: python -m pip install pyinstaller==6.17.0
       - name: Run tests
+        env:
+          DOWSING_EVENT_INTEGRATION: '1'
         run: python -m unittest -v test_dowsing.py
       - name: Build EXE
         run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name Dowsing-preview Dowsing.py
