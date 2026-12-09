@@ -24,7 +24,7 @@ from typing import Callable, Dict, List, Tuple
 
 
 APP_NAME = "Dowsing"
-APP_VERSION = "v0.4.0-preview"
+APP_VERSION = "v0.5.0-preview"
 MODE_NAME = "Default"
 KEEP_OUTPUT_FOLDER_AFTER_ZIP = False  # False = only keep the .zip file if compression succeeds.
 HIDE_CONSOLE_WHEN_GUI = True  # Hide the legacy console when the Tkinter UI is available.
@@ -342,7 +342,8 @@ def build_collectors(mode: str) -> List[Tuple[str, Callable[[Path], Tuple[bool, 
         ("PnP Device Status", collect_pnp_device_status),
         ("WER Evidence", collect_wer_evidence),
         ("Reliability Records", collect_reliability_records),
-        ("Dump Inventory", collect_dump_inventory),
+        ("Stability Index", collect_stability_metrics),
+        ("Dump Collection", collect_dump_inventory),
     ]
 
 
@@ -411,7 +412,7 @@ def collect_reliability_records(out_dir: Path) -> Tuple[bool, str]:
     import base64
     from datetime import timedelta, timezone
     end = datetime.now(timezone.utc)
-    start = end - timedelta(days=3)
+    start = end - timedelta(days=30)
     folder = out_dir / 'PrecogJson'
     folder.mkdir(exist_ok=True)
     doc = {'schema': 'Precog.Reliability.v1', 'window_start_utc': start.isoformat(),
@@ -457,8 +458,73 @@ $json = @{ records=$records; truncated=$truncated } | ConvertTo-Json -Depth 5 -C
     return doc['status'] == 'OK', f"{len(doc['records'])} records" if doc['status'] == 'OK' else doc['error']
 
 
+def collect_stability_metrics(out_dir: Path) -> Tuple[bool, str]:
+    """Collect Windows-provided stability index separately from event records."""
+    import base64
+    from datetime import timedelta, timezone
+    end = datetime.now(timezone.utc)
+    start = end - timedelta(days=30)
+    folder = out_dir / 'PrecogJson'
+    folder.mkdir(exist_ok=True)
+    path = folder / 'Reliability.json'
+    try:
+        doc = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        doc = {'schema': 'Precog.Reliability.v1', 'status': 'ERROR', 'records': [],
+               'error': 'Reliability records were unavailable'}
+    metrics = {'status': 'ERROR', 'window_start_utc': start.isoformat(),
+               'window_end_utc': end.isoformat(), 'records': []}
+    ps = r"""
+$ErrorActionPreference = 'Stop'
+$start = [datetime]::Parse('__START__').ToUniversalTime()
+$end = [datetime]::Parse('__END__').ToUniversalTime()
+$rows = @(Get-CimInstance -ClassName Win32_ReliabilityStabilityMetrics -ErrorAction Stop |
+ Where-Object { $_.TimeGenerated -and $_.TimeGenerated.ToUniversalTime() -ge $start -and $_.TimeGenerated.ToUniversalTime() -le $end } |
+ Sort-Object TimeGenerated | ForEach-Object {
+   @{ time_utc=$_.TimeGenerated.ToUniversalTime().ToString('o');
+      index=$_.SystemStabilityIndex;
+      measurement_start_utc=if ($_.StartMeasurementDate) { $_.StartMeasurementDate.ToUniversalTime().ToString('o') } else { $null };
+      measurement_end_utc=if ($_.EndMeasurementDate) { $_.EndMeasurementDate.ToUniversalTime().ToString('o') } else { $null } }
+ })
+$json = @{ records=$rows } | ConvertTo-Json -Depth 5 -Compress
+[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
+""".replace('__START__', start.isoformat()).replace('__END__', end.isoformat())
+    ok, content = run_powershell(ps, timeout=300)
+    try:
+        if not ok:
+            raise RuntimeError(content.strip() or 'stability query failed')
+        payload = json.loads(base64.b64decode(content.strip(), validate=True).decode('utf-8'))
+        if not isinstance(payload.get('records'), list):
+            raise ValueError('invalid stability metrics')
+        metrics.update(status='OK', records=payload['records'])
+    except Exception as exc:
+        metrics['error'] = str(exc)
+    doc['stability_metrics'] = metrics
+    path.write_text(json.dumps(doc, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
+    return metrics['status'] == 'OK', f"{len(metrics['records'])} stability values" if metrics['status'] == 'OK' else metrics['error']
+
+
+def copy_dump(source: Path, destination: Path) -> None:
+    """Copy incrementally so cancellation can remove only this incomplete output."""
+    created = False
+    try:
+        with source.open('rb') as reader, destination.open('xb') as writer:
+            created = True
+            while True:
+                check_cancel()
+                chunk = reader.read(1024 * 1024)
+                if not chunk:
+                    break
+                writer.write(chunk)
+        check_cancel()
+    except BaseException:
+        if created:
+            destination.unlink(missing_ok=True)
+        raise
+
+
 def collect_dump_inventory(out_dir: Path) -> Tuple[bool, str]:
-    """Record common dump paths and metadata without copying or analysing dumps."""
+    """Collect dump files from common locations and retain their original paths."""
     from datetime import timezone
     windows = Path(os.environ.get('SystemRoot', r'C:\Windows'))
     roots = [(windows / 'MEMORY.DMP', False), (windows / 'Minidump', True),
@@ -466,6 +532,8 @@ def collect_dump_inventory(out_dir: Path) -> Tuple[bool, str]:
     if os.environ.get('LOCALAPPDATA'):
         roots.append((Path(os.environ['LOCALAPPDATA']) / 'CrashDumps', True))
     records, errors = [], []
+    target = out_dir / 'DebugEvidence' / 'Dumps'
+    target.mkdir(parents=True, exist_ok=True)
     for root, directory in roots:
         check_cancel()
         try:
@@ -477,9 +545,19 @@ def collect_dump_inventory(out_dir: Path) -> Tuple[bool, str]:
                 records.append({'source': str(root), 'status': 'EMPTY'})
             for path in files:
                 check_cancel()
-                stat = path.stat()
-                records.append({'source': str(path), 'status': 'FOUND', 'bytes': stat.st_size,
-                                'modified_utc': datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat()})
+                try:
+                    stat = path.stat()
+                    destination = target / f'{len(records):05d}_{path.name}'
+                    copy_dump(path, destination)
+                    if destination.stat().st_size != stat.st_size or path.stat().st_mtime_ns != stat.st_mtime_ns:
+                        destination.unlink(missing_ok=True)
+                        raise OSError('source changed during copying')
+                    records.append({'source': str(path), 'destination': destination.relative_to(out_dir).as_posix(),
+                                    'status': 'COPIED', 'bytes': stat.st_size,
+                                    'modified_utc': datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat()})
+                except OSError as exc:
+                    records.append({'source': str(path), 'status': 'ERROR', 'error': str(exc)})
+                    errors.append(f'{path}: {exc}')
         except OSError as exc:
             records.append({'source': str(root), 'status': 'ERROR', 'error': str(exc)})
             errors.append(f'{root}: {exc}')
@@ -487,7 +565,7 @@ def collect_dump_inventory(out_dir: Path) -> Tuple[bool, str]:
     folder.mkdir(exist_ok=True)
     doc = {'schema': 'Precog.Dumps.v1', 'debugger_analysis': False, 'records': records}
     (folder / 'DumpInventory.json').write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding='utf-8')
-    return not errors, f"{sum(r['status'] == 'FOUND' for r in records)} dump paths found" if not errors else ' | '.join(errors)
+    return not errors, f"{sum(r['status'] == 'COPIED' for r in records)} dump files copied" if not errors else ' | '.join(errors)
 
 
 def is_admin() -> bool:

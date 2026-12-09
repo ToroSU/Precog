@@ -133,7 +133,7 @@ class NewEvidenceTests(unittest.TestCase):
             self.assertEqual(doc['records'], [])
             self.assertIn('access denied', doc['error'])
 
-    def test_dump_inventory_lists_path_without_copying_data(self):
+    def test_dump_inventory_copies_files_and_keeps_original(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as root:
             root = Path(root)
             windows = root / 'Windows'
@@ -146,10 +146,54 @@ class NewEvidenceTests(unittest.TestCase):
                 ok, detail = dowsing.collect_dump_inventory(output)
             self.assertTrue(ok, detail)
             doc = json.loads((output / 'PrecogJson' / 'DumpInventory.json').read_text(encoding='utf8'))
-            found = [r for r in doc['records'] if r['status'] == 'FOUND']
+            found = [r for r in doc['records'] if r['status'] == 'COPIED']
             self.assertEqual(found[0]['source'], str(mini / 'test.dmp'))
             self.assertEqual(found[0]['bytes'], 4)
-            self.assertEqual(list(output.rglob('*.dmp')), [])
+            self.assertEqual((output / found[0]['destination']).read_bytes(), b'dump')
+            self.assertEqual((mini / 'test.dmp').read_bytes(), b'dump')
+
+    def test_stability_preserves_records(self):
+        import base64
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as root:
+            root = Path(root); folder = root / 'PrecogJson'; folder.mkdir()
+            (folder / 'Reliability.json').write_text(json.dumps({'schema':'Precog.Reliability.v1', 'status':'OK', 'records':[{'event_id':'42'}]}), encoding='utf-8')
+            payload = base64.b64encode(json.dumps({'records':[{'time_utc':'2026-12-08T00:00:00Z', 'index':8.1}]}).encode()).decode()
+            with patch.object(dowsing, 'run_powershell', return_value=(True, payload)):
+                ok, detail = dowsing.collect_stability_metrics(root)
+            self.assertTrue(ok, detail)
+            doc = json.loads((folder / 'Reliability.json').read_text(encoding='utf-8'))
+            self.assertEqual(doc['records'][0]['event_id'], '42')
+            self.assertEqual(doc['stability_metrics']['records'][0]['index'], 8.1)
+
+    def test_stability_failure_does_not_erase_events(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as root:
+            root = Path(root); folder = root / 'PrecogJson'; folder.mkdir()
+            (folder / 'Reliability.json').write_text(json.dumps({'schema':'Precog.Reliability.v1','status':'OK','records':[{'event_id':'42'}]}), encoding='utf-8')
+            with patch.object(dowsing, 'run_powershell', return_value=(False, 'unavailable')):
+                ok, detail = dowsing.collect_stability_metrics(root)
+            doc = json.loads((folder / 'Reliability.json').read_text(encoding='utf-8'))
+            self.assertFalse(ok)
+            self.assertEqual(doc['records'][0]['event_id'], '42')
+            self.assertEqual(doc['stability_metrics']['status'], 'ERROR')
+
+    def test_cancel_removes_partial_dump_and_keeps_source(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as root:
+            root = Path(root); source = root / 'original.dmp'; source.write_bytes(b'example'); dest = root / 'partial.dmp'
+            try:
+                dowsing.CANCEL_EVENT.set()
+                with self.assertRaises(dowsing.CollectionCancelled): dowsing.copy_dump(source, dest)
+            finally:
+                dowsing.CANCEL_EVENT.clear()
+            self.assertFalse(dest.exists())
+            self.assertEqual(source.read_bytes(), b'example')
+
+    @unittest.skipUnless(os.environ.get('DOWSING_EVENT_INTEGRATION') == '1', 'Windows integration is enabled in CI')
+    def test_real_stability_query(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as root:
+            ok, detail = dowsing.collect_stability_metrics(Path(root))
+            self.assertTrue(ok, detail)
+            doc = json.loads((Path(root) / 'PrecogJson' / 'Reliability.json').read_text(encoding='utf8'))
+            self.assertIsInstance(doc['stability_metrics']['records'], list)
 
     @unittest.skipUnless(os.environ.get('DOWSING_EVENT_INTEGRATION') == '1', 'Windows integration is enabled in CI')
     def test_real_reliability_query(self):
