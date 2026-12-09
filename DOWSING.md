@@ -1,21 +1,28 @@
-# Dowsing 0.2.1 preview
+# Dowsing v0.5.0-preview
 
-This is the current repository collector, based on its earlier Dowsing implementation. It remains a preview and does not yet have feature parity with Dowsing v26.10.5.3.
+Dowsing 在 Windows 收集系統與診斷資料，輸出供 Precog 開啟的 ZIP。此版本仍在持續完善，並非舊版所有收集選項的完整替代品。
 
-## Start
+## 執行
 
-Requires Windows and Python 3.10 or newer with Tkinter. Run python Dowsing.py from a writable directory. Select Default or Debug; administrator approval is requested. A verified ZIP named Logs_<WindowsAccount>_<YYMMDD_HHMM>.zip is left beside the working directory; a numeric suffix prevents overwriting a previous capture. The collected folder is removed on success; on cancellation the current run is removed. If packaging fails, the folder is retained. Review files before sharing.
+建議從 [GitHub Actions](https://github.com/ToroSU/Precog/actions/workflows/dowsing-preview-build.yml) 下載 main 最近一次成功建置的 `Dowsing-preview-Windows` artifact，解壓縮後執行 EXE。也可在安裝 Python 3.10 以上與 Tkinter 的 Windows 上執行 `python Dowsing.py`。程式會要求管理員權限。
 
-Default gathers system, devices, drivers, applications and power summaries. Debug adds extra reports, event logs, OEM INF, SetupAPI, device status and existing machine-wide WER reports. Reports use short names and DebugEvidence/WER-manifest.json records the source and individual errors. The original WER files are not modified.
+- **Default**：系統、裝置、驅動、應用程式與電源摘要。
+- **Debug (Full Collection)**：包含 Default，並增加 Event Log、WER、可靠性紀錄、Dump、OEM INF 與其他診斷資料。
 
-## Limitations
+輸出檔案位於程式執行時的工作目錄，名稱為 `Logs_<Windows帳號>_<YYMMDD_HHMM>.zip`。同名時會加上編號，避免覆寫。
 
-- Preview: full Windows collection and Precog v2.0 import have not yet been validated end to end. Do not replace your current working collector.
-- Windows EXE builds are available as GitHub Actions artifacts; full end-to-end validation remains pending.
-- Does not yet reproduce v26.10.5.3 Debug profiles, PrecogJson conversion, full debug evidence categories, or package-size limits. Raw EVTX is collected in Debug but this preview does not convert it to Precog JSON.
-- WER scanning covers machine-wide ReportArchive/ReportQueue only; existing files can be absent or inaccessible. A missing report is not proof an incident did not occur.
-- Collection can take several minutes and may contain identifying and sensitive information. Do not commit actual output. If cleanup fails, the interface shows the affected path.
+收集期間可取消：程式會中止工作並清除本次輸出。成功時只保留驗證過的 ZIP；壓縮失敗時保留收集資料。複製與清除操作不會修改原始 Log 或 Dump。
 
-## Test
+## 診斷資料與限制
 
+Debug 的來源、時間範圍、筆數上限和 Dump 路徑見 [DOWSING-EVIDENCE.md](DOWSING-EVIDENCE.md)。WER 或 Dump 可能不存在、位於自訂位置，或因權限與其他原因無法收集；請查看 ZIP 中的收集狀態，不要把空結果直接當成沒有問題。
+
+Dump 檔案可能很大，會增加複製、壓縮時間與儲存空間。Log 和 Dump 可能包含敏感資料，分享前請先檢查。
+
+## 測試
+
+```powershell
 python -m unittest -v test_dowsing.py
+```
+
+GitHub Actions 會在 Windows 執行測試並建置 EXE。部分真實 Windows 查詢整合測試由 CI 環境啟用。
