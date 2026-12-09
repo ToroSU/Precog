@@ -24,7 +24,7 @@ from typing import Callable, Dict, List, Tuple
 
 
 APP_NAME = "Dowsing"
-APP_VERSION = "v0.2.1-preview"
+APP_VERSION = "v0.3.0-preview"
 MODE_NAME = "Default"
 KEEP_OUTPUT_FOLDER_AFTER_ZIP = False  # False = only keep the .zip file if compression succeeds.
 HIDE_CONSOLE_WHEN_GUI = True  # Hide the legacy console when the Tkinter UI is available.
@@ -331,6 +331,7 @@ def build_collectors(mode: str) -> List[Tuple[str, Callable[[Path], Tuple[bool, 
         ("Scheduled Tasks", collect_scheduled_tasks),
         ("Special Device Groups", collect_special_devices),
         ("Event Logs", collect_event_logs),
+        ("Precog Event JSON", collect_precog_events),
         ("Installed Updates", collect_installed_updates),
         ("Services", collect_services),
         ("Startup Apps", collect_startup_apps),
@@ -1444,6 +1445,121 @@ def collect_event_logs(out_dir: Path) -> Tuple[bool, str]:
             errors.append(f"{log_name}: {detail}")
     return (len(errors) == 0), "OK" if not errors else " | ".join(errors)
 
+
+
+EVENT_LOGS = [
+    ("System", "EventLog System"),
+    ("Application", "EventLog Application"),
+    ("Microsoft-Windows-Kernel-PnP/Configuration", "EventLog Kernel PnP Configuration"),
+    ("Microsoft-Windows-DriverFrameworks-UserMode/Operational", "EventLog DriverFrameworks UserMode"),
+]
+EVENT_WINDOW_DAYS = 3
+EVENT_MAX_RECORDS = 5000
+EVENT_MAX_JSON_BYTES = 20 * 1024 * 1024
+
+
+def parse_event_xml(xml_text: str) -> dict:
+    """Convert Windows event XML into the existing Precog.EventLog.v1 shape."""
+    import xml.etree.ElementTree as ET
+    root = ET.fromstring(xml_text)
+    ns = {'e': 'http://schemas.microsoft.com/win/2004/08/events/event'}
+    system = root.find('e:System', ns)
+    if system is None:
+        raise ValueError('Event XML has no System element')
+    def element(name):
+        return system.find('e:' + name, ns)
+    def value(name):
+        node = element(name)
+        return node.text if node is not None else None
+    def attrs(name):
+        node = element(name)
+        return dict(node.attrib) if node is not None else {}
+    event_data = root.find('e:EventData', ns)
+    user_data = root.find('e:UserData', ns)
+    return {
+        'provider': attrs('Provider'), 'event_id': value('EventID'),
+        'version': value('Version'), 'level': value('Level'), 'task': value('Task'),
+        'opcode': value('Opcode'), 'keywords': value('Keywords'),
+        'time_utc': attrs('TimeCreated').get('SystemTime'),
+        'record_id': value('EventRecordID'), 'channel': value('Channel'),
+        'computer': value('Computer'), 'execution': attrs('Execution'),
+        'correlation': attrs('Correlation'), 'security': attrs('Security'),
+        'event_data': [{'name': node.get('Name'), 'value': ''.join(node.itertext())}
+                       for node in event_data.findall('e:Data', ns)] if event_data is not None else [],
+        'user_data_xml': ET.tostring(user_data, encoding='unicode') if user_data is not None else None,
+    }
+
+
+def read_event_xml_records(evtx_path: Path) -> list:
+    """Read recent events from the exported file; stdout contains only ASCII base64."""
+    import base64
+    encoded_path = base64.b64encode(str(evtx_path.resolve()).encode('utf-8')).decode('ascii')
+    ps = r"""
+$ErrorActionPreference = 'Stop'
+$logPath = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__PATH__'))
+try {
+    $query = @{Path=$logPath; StartTime=(Get-Date).AddDays(-__DAYS__)}
+    Get-WinEvent -FilterHashtable $query -MaxEvents __MAX__ -ErrorAction Stop | ForEach-Object {
+        [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_.ToXml()))
+    }
+} catch {
+    if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw }
+}
+Write-Output '__END__'
+""".replace('__PATH__', encoded_path).replace('__DAYS__', str(EVENT_WINDOW_DAYS)).replace('__MAX__', str(EVENT_MAX_RECORDS + 1))
+    ok, content = run_powershell(ps, timeout=300)
+    if not ok:
+        raise RuntimeError(content.strip() or 'event query failed')
+    lines = content.splitlines()
+    if not lines or lines[-1].strip() != '__END__':
+        raise ValueError('incomplete event query output')
+    return [base64.b64decode(line, validate=True).decode('utf-8') for line in lines[:-1] if line.strip()]
+
+
+def collect_precog_events(out_dir: Path) -> Tuple[bool, str]:
+    """Create browser-readable event data while retaining the original EVTX files."""
+    from datetime import timezone
+    folder = out_dir / 'PrecogJson'
+    folder.mkdir(exist_ok=True)
+    sources, errors = [], []
+    for i, (channel, file_key) in enumerate(EVENT_LOGS):
+        check_cancel()
+        raw = out_dir / OUTPUT_FILES[file_key]
+        relative = f'PrecogJson/events-{i}.json'
+        item = {'source': raw.name, 'json': relative, 'status': 'ERROR',
+                'count': 0, 'truncated': False}
+        try:
+            if not raw.is_file() or not raw.stat().st_size:
+                raise FileNotFoundError('EVTX export unavailable')
+            records = read_event_xml_records(raw)
+            truncated = len(records) > EVENT_MAX_RECORDS
+            events = []
+            total_bytes = 0
+            for xml in records[:EVENT_MAX_RECORDS]:
+                check_cancel()
+                event = parse_event_xml(xml)
+                size = len(json.dumps(event, ensure_ascii=False).encode('utf-8')) + 1
+                if total_bytes + size > EVENT_MAX_JSON_BYTES - 4096:
+                    truncated = True
+                    break
+                events.append(event)
+                total_bytes += size
+            doc = {'schema': 'Precog.EventLog.v1', 'source': raw.name,
+                   'order': 'newest_first', 'truncated': truncated,
+                   'parse_errors': [], 'events': events}
+            (out_dir / relative).write_text(json.dumps(doc, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
+            item.update(status='OK', count=len(events), truncated=truncated)
+        except Exception as exc:
+            item['error'] = str(exc)
+            errors.append(f'{channel}: {exc}')
+        sources.append(item)
+    index = {'schema': 'Precog.Diagnostics.v1',
+             'generated_utc': datetime.now(timezone.utc).isoformat(),
+             'event_window_days': EVENT_WINDOW_DAYS, 'sources': sources,
+             'limitations': ['Event JSON contains the newest 5000 events/channel from the last 3 days, at most 20 MB/channel; all levels included.',
+                             'Raw EVTX files contain the exported Windows event logs.']}
+    (folder / 'Index.json').write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding='utf-8')
+    return not errors, 'OK' if not errors else ' | '.join(errors)
 
 
 def collect_installed_updates(out_dir: Path) -> Tuple[bool, str]:

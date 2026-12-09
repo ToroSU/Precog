@@ -49,6 +49,63 @@ class CollectionTests(unittest.TestCase):
                 self.assertEqual(archive.testzip(), None)
 
 
+
+
+class EventJsonTests(unittest.TestCase):
+    XML = '''<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event"><System><Provider Name="SampleProvider"/><EventID>42</EventID><Level>2</Level><TimeCreated SystemTime="2026-12-08T00:00:00Z"/><EventRecordID>10</EventRecordID><Channel>System</Channel><Computer>TEST</Computer></System><EventData><Data Name="Device">USB</Data></EventData></Event>'''
+
+    @unittest.skipUnless(os.environ.get('DOWSING_EVENT_INTEGRATION') == '1', 'Windows event integration is enabled in CI')
+    def test_real_windows_event_export_and_conversion(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as root:
+            root = Path(root)
+            evtx = root / dowsing.OUTPUT_FILES['EventLog Application']
+            ok, detail = dowsing.export_event_log('Application', evtx)
+            self.assertTrue(ok, detail)
+            records = dowsing.read_event_xml_records(evtx)
+            self.assertGreater(len(records), 0, 'CI Application log should contain recent events')
+            event = dowsing.parse_event_xml(records[0])
+            self.assertTrue(event['event_id'])
+            with patch.object(dowsing, 'EVENT_LOGS', [('Application', 'EventLog Application')]):
+                ok, detail = dowsing.collect_precog_events(root)
+            self.assertTrue(ok, detail)
+            doc = json.loads((root / 'PrecogJson' / 'events-0.json').read_text(encoding='utf8'))
+            self.assertGreater(len(doc['events']), 0)
+
+    def test_event_xml_preserves_precog_fields(self):
+        event = dowsing.parse_event_xml(self.XML)
+        self.assertEqual(event['provider']['Name'], 'SampleProvider')
+        self.assertEqual(event['event_id'], '42')
+        self.assertEqual(event['time_utc'], '2026-12-08T00:00:00Z')
+        self.assertEqual(event['event_data'], [{'name': 'Device', 'value': 'USB'}])
+
+    def test_index_records_success_empty_and_missing(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as root:
+            root = Path(root)
+            logs = [('System', 'EventLog System'), ('Application', 'EventLog Application'), ('Missing', 'EventLog Kernel PnP Configuration')]
+            for _, key in logs[:2]:
+                (root / dowsing.OUTPUT_FILES[key]).write_bytes(b'evtx')
+            with patch.object(dowsing, 'EVENT_LOGS', logs), patch.object(dowsing, 'read_event_xml_records', side_effect=[[self.XML], []]):
+                ok, detail = dowsing.collect_precog_events(root)
+            self.assertFalse(ok)
+            index = json.loads((root / 'PrecogJson' / 'Index.json').read_text(encoding='utf8'))
+            self.assertEqual([s['status'] for s in index['sources']], ['OK', 'OK', 'ERROR'])
+            self.assertEqual([s['count'] for s in index['sources']], [1, 0, 0])
+            doc = json.loads((root / 'PrecogJson' / 'events-0.json').read_text(encoding='utf8'))
+            self.assertEqual(doc['schema'], 'Precog.EventLog.v1')
+            self.assertEqual(doc['events'][0]['event_id'], '42')
+            self.assertEqual(json.loads((root / 'PrecogJson' / 'events-1.json').read_text(encoding='utf8'))['events'], [])
+
+    def test_truncation_is_recorded(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as root:
+            root = Path(root)
+            (root / dowsing.OUTPUT_FILES['EventLog System']).write_bytes(b'evtx')
+            with patch.object(dowsing, 'EVENT_LOGS', [('System', 'EventLog System')]), patch.object(dowsing, 'EVENT_MAX_RECORDS', 1), patch.object(dowsing, 'read_event_xml_records', return_value=[self.XML, self.XML]):
+                ok, detail = dowsing.collect_precog_events(root)
+            self.assertTrue(ok, detail)
+            doc = json.loads((root / 'PrecogJson' / 'events-0.json').read_text(encoding='utf8'))
+            self.assertTrue(doc['truncated'])
+            self.assertEqual(len(doc['events']), 1)
+
 class WorkerTests(unittest.TestCase):
     class UI:
         def __init__(self):
