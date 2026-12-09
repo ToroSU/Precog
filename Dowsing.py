@@ -24,7 +24,7 @@ from typing import Callable, Dict, List, Tuple
 
 
 APP_NAME = "Dowsing"
-APP_VERSION = "v0.3.0-preview"
+APP_VERSION = "v0.4.0-preview"
 MODE_NAME = "Default"
 KEEP_OUTPUT_FOLDER_AFTER_ZIP = False  # False = only keep the .zip file if compression succeeds.
 HIDE_CONSOLE_WHEN_GUI = True  # Hide the legacy console when the Tkinter UI is available.
@@ -341,34 +341,153 @@ def build_collectors(mode: str) -> List[Tuple[str, Callable[[Path], Tuple[bool, 
         ("Parent Device Collection", collect_pnp_parent_devices),
         ("PnP Device Status", collect_pnp_device_status),
         ("WER Evidence", collect_wer_evidence),
+        ("Reliability Records", collect_reliability_records),
+        ("Dump Inventory", collect_dump_inventory),
     ]
 
 
+def decode_wer(data: bytes) -> str:
+    if data.startswith((b'\xff\xfe', b'\xfe\xff')):
+        return data.decode('utf-16')
+    try:
+        return data.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        return data.decode('mbcs' if sys.platform == 'win32' else 'latin-1')
+
+
 def collect_wer_evidence(out_dir: Path) -> Tuple[bool, str]:
-    """Copy existing machine WER reports into short names with a source manifest."""
-    evidence = out_dir / "DebugEvidence"
-    evidence.mkdir(exist_ok=True)
-    reports = evidence / "WER"
-    reports.mkdir(exist_ok=True)
-    root = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "Microsoft" / "Windows" / "WER"
-    records = []
-    for group in ("ReportArchive", "ReportQueue"):
-        folder = root / group
-        if not folder.is_dir():
-            records.append({"source": str(folder), "status": "NOT_FOUND"})
-            continue
-        for source in folder.glob("*/Report.wer"):
-            check_cancel()
-            name = f"report_{len(records):05d}.wer"
+    """Keep raw WER reports and export their fields in Precog's UTF-8 JSON format."""
+    evidence = out_dir / 'DebugEvidence'
+    reports_dir = evidence / 'WER'
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    programdata = Path(os.environ.get('PROGRAMDATA', r'C:\ProgramData'))
+    roots = [programdata / 'Microsoft' / 'Windows' / 'WER']
+    if os.environ.get('LOCALAPPDATA'):
+        roots.append(Path(os.environ['LOCALAPPDATA']) / 'Microsoft' / 'Windows' / 'WER')
+    records, reports, errors = [], [], []
+    for root in roots:
+        for group in ('ReportArchive', 'ReportQueue'):
+            folder = root / group
+            if not folder.is_dir():
+                records.append({'source': str(folder), 'status': 'NOT_FOUND'})
+                continue
             try:
-                shutil.copy2(source, reports / name)
-                records.append({"source": str(source), "destination": "WER/" + name, "status": "COPIED"})
+                files = sorted(folder.glob('*/Report.wer'))
+                for source in files:
+                    check_cancel()
+                    name = f'report_{len(records):05d}.wer'
+                    destination = reports_dir / name
+                    try:
+                        shutil.copy2(source, destination)
+                        relative = destination.relative_to(out_dir).as_posix()
+                        record = {'source': str(source), 'destination': 'WER/' + name, 'status': 'COPIED'}
+                        records.append(record)
+                        fields = []
+                        for line in decode_wer(destination.read_bytes()).splitlines():
+                            if '=' in line:
+                                key, value = line.split('=', 1)
+                                fields.append({'key': key, 'value': value})
+                        if not any(field['key'] == 'EventType' for field in fields):
+                            raise ValueError('WER missing EventType')
+                        reports.append({'source': relative, 'fields': fields})
+                    except (OSError, UnicodeError, ValueError) as exc:
+                        if records and records[-1].get('source') == str(source):
+                            records[-1].update(status='ERROR', error=str(exc))
+                        else:
+                            records.append({'source': str(source), 'status': 'ERROR', 'error': str(exc)})
+                        errors.append(f'{source}: {exc}')
             except OSError as exc:
-                records.append({"source": str(source), "status": "ERROR", "error": str(exc)})
-    (evidence / "WER-manifest.json").write_text(json.dumps({"records": records}, indent=2), encoding="utf-8")
-    errors = sum(r["status"] == "ERROR" for r in records)
-    count = sum(r["status"] == "COPIED" for r in records)
-    return errors == 0, f"{count} reports copied, {errors} failed; see DebugEvidence/WER-manifest.json"
+                records.append({'source': str(folder), 'status': 'ERROR', 'error': str(exc)})
+                errors.append(f'{folder}: {exc}')
+    (evidence / 'WER-manifest.json').write_text(json.dumps({'records': records}, ensure_ascii=False, indent=2), encoding='utf-8')
+    folder = out_dir / 'PrecogJson'
+    folder.mkdir(exist_ok=True)
+    doc = {'schema': 'Precog.WER.v1', 'reports': reports, 'errors': errors}
+    (folder / 'WerReports.json').write_text(json.dumps(doc, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
+    return not errors, f'{len(reports)} reports parsed, {len(errors)} failed; see DebugEvidence/WER-manifest.json'
+
+
+def collect_reliability_records(out_dir: Path) -> Tuple[bool, str]:
+    import base64
+    from datetime import timedelta, timezone
+    end = datetime.now(timezone.utc)
+    start = end - timedelta(days=3)
+    folder = out_dir / 'PrecogJson'
+    folder.mkdir(exist_ok=True)
+    doc = {'schema': 'Precog.Reliability.v1', 'window_start_utc': start.isoformat(),
+           'window_end_utc': end.isoformat(), 'status': 'ERROR', 'truncated': False, 'records': []}
+    ps = r"""
+$ErrorActionPreference = 'Stop'
+$start = [datetime]::Parse('__START__').ToUniversalTime()
+$end = [datetime]::Parse('__END__').ToUniversalTime()
+$rows = @(Get-CimInstance -ClassName Win32_ReliabilityRecords -ErrorAction Stop |
+  Where-Object { $_.TimeGenerated -and $_.TimeGenerated.ToUniversalTime() -ge $start -and $_.TimeGenerated.ToUniversalTime() -le $end } |
+  Sort-Object TimeGenerated -Descending | Select-Object -First 5001)
+$truncated = $rows.Count -gt 5000
+$records = @($rows | Select-Object -First 5000 | ForEach-Object {
+  @{ time_utc=$_.TimeGenerated.ToUniversalTime().ToString('o'); channel=$_.Logfile;
+     record_id=[string]$_.RecordNumber; event_id=[string]$_.EventIdentifier;
+     provider=$_.SourceName; product=$_.ProductName; message=$_.Message; computer=$_.ComputerName }
+})
+$json = @{ records=$records; truncated=$truncated } | ConvertTo-Json -Depth 5 -Compress
+[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
+""".replace('__START__', start.isoformat()).replace('__END__', end.isoformat())
+    ok, content = run_powershell(ps, timeout=300)
+    try:
+        if not ok:
+            raise RuntimeError(content.strip() or 'reliability query failed')
+        payload = json.loads(base64.b64decode(content.strip(), validate=True).decode('utf-8'))
+        if not isinstance(payload.get('records'), list):
+            raise ValueError('invalid reliability records')
+        records = []
+        byte_count = 0
+        truncated = bool(payload.get('truncated'))
+        for record in payload['records']:
+            check_cancel()
+            size = len(json.dumps(record, ensure_ascii=False).encode('utf-8')) + 1
+            if byte_count + size > 20 * 1024 * 1024 - 4096:
+                truncated = True
+                break
+            records.append(record)
+            byte_count += size
+        doc.update(status='OK', records=records, truncated=truncated)
+    except Exception as exc:
+        doc['error'] = str(exc)
+    (folder / 'Reliability.json').write_text(json.dumps(doc, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
+    return doc['status'] == 'OK', f"{len(doc['records'])} records" if doc['status'] == 'OK' else doc['error']
+
+
+def collect_dump_inventory(out_dir: Path) -> Tuple[bool, str]:
+    """Record common dump paths and metadata without copying or analysing dumps."""
+    from datetime import timezone
+    windows = Path(os.environ.get('SystemRoot', r'C:\Windows'))
+    roots = [(windows / 'MEMORY.DMP', False), (windows / 'Minidump', True),
+             (windows / 'LiveKernelReports', True)]
+    if os.environ.get('LOCALAPPDATA'):
+        roots.append((Path(os.environ['LOCALAPPDATA']) / 'CrashDumps', True))
+    records, errors = [], []
+    for root, directory in roots:
+        check_cancel()
+        try:
+            if not root.exists():
+                records.append({'source': str(root), 'status': 'NOT_FOUND'})
+                continue
+            files = sorted(root.rglob('*.dmp')) if directory else [root]
+            if not files:
+                records.append({'source': str(root), 'status': 'EMPTY'})
+            for path in files:
+                check_cancel()
+                stat = path.stat()
+                records.append({'source': str(path), 'status': 'FOUND', 'bytes': stat.st_size,
+                                'modified_utc': datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat()})
+        except OSError as exc:
+            records.append({'source': str(root), 'status': 'ERROR', 'error': str(exc)})
+            errors.append(f'{root}: {exc}')
+    folder = out_dir / 'PrecogJson'
+    folder.mkdir(exist_ok=True)
+    doc = {'schema': 'Precog.Dumps.v1', 'debugger_analysis': False, 'records': records}
+    (folder / 'DumpInventory.json').write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding='utf-8')
+    return not errors, f"{sum(r['status'] == 'FOUND' for r in records)} dump paths found" if not errors else ' | '.join(errors)
 
 
 def is_admin() -> bool:

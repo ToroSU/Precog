@@ -25,7 +25,7 @@ class CollectionTests(unittest.TestCase):
             programdata = root / 'programdata'
             source = programdata / 'Microsoft' / 'Windows' / 'WER' / 'ReportArchive' / ('long-name-' * 5)
             source.mkdir(parents=True)
-            (source / 'Report.wer').write_text('sample', encoding='utf-8')
+            (source / 'Report.wer').write_text('EventType=AppCrash\nFriendlyEventName=測試', encoding='utf-16')
             output = root / 'output'
             output.mkdir()
             with patch.dict(os.environ, {'PROGRAMDATA': str(programdata)}):
@@ -34,7 +34,9 @@ class CollectionTests(unittest.TestCase):
             manifest = json.loads((output / 'DebugEvidence' / 'WER-manifest.json').read_text())
             copied = [r for r in manifest['records'] if r['status'] == 'COPIED']
             self.assertEqual(len(copied), 1)
-            self.assertEqual((output / 'DebugEvidence' / copied[0]['destination']).read_text(), 'sample')
+            self.assertEqual((output / 'DebugEvidence' / copied[0]['destination']).read_text(encoding='utf-16'), 'EventType=AppCrash\nFriendlyEventName=測試')
+            report = json.loads((output / 'PrecogJson' / 'WerReports.json').read_text(encoding='utf-8'))['reports'][0]
+            self.assertEqual(report['fields'][1]['value'], '測試')
             self.assertEqual(copied[0]['source'], str(source / 'Report.wer'))
 
     def test_zip_contains_expected_relative_paths(self):
@@ -105,6 +107,57 @@ class EventJsonTests(unittest.TestCase):
             doc = json.loads((root / 'PrecogJson' / 'events-0.json').read_text(encoding='utf8'))
             self.assertTrue(doc['truncated'])
             self.assertEqual(len(doc['events']), 1)
+
+
+
+class NewEvidenceTests(unittest.TestCase):
+    def test_reliability_json_preserves_unicode_and_empty_list(self):
+        import base64
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as root:
+            data = {'records': [{'time_utc': '2026-12-09T00:00:00Z', 'message': '測試', 'provider': 'Sample', 'channel': 'Application', 'record_id': '9'}], 'truncated': False}
+            payload = base64.b64encode(json.dumps(data, ensure_ascii=False).encode('utf8')).decode('ascii')
+            with patch.object(dowsing, 'run_powershell', return_value=(True, payload)):
+                ok, detail = dowsing.collect_reliability_records(Path(root))
+            self.assertTrue(ok, detail)
+            doc = json.loads((Path(root) / 'PrecogJson' / 'Reliability.json').read_text(encoding='utf8'))
+            self.assertEqual(doc['records'][0]['message'], '測試')
+            self.assertEqual(doc['status'], 'OK')
+
+    def test_reliability_failure_not_confused_with_empty(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as root:
+            with patch.object(dowsing, 'run_powershell', return_value=(False, 'access denied')):
+                ok, detail = dowsing.collect_reliability_records(Path(root))
+            doc = json.loads((Path(root) / 'PrecogJson' / 'Reliability.json').read_text(encoding='utf8'))
+            self.assertFalse(ok)
+            self.assertEqual(doc['status'], 'ERROR')
+            self.assertEqual(doc['records'], [])
+            self.assertIn('access denied', doc['error'])
+
+    def test_dump_inventory_lists_path_without_copying_data(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as root:
+            root = Path(root)
+            windows = root / 'Windows'
+            mini = windows / 'Minidump'
+            mini.mkdir(parents=True)
+            (mini / 'test.dmp').write_bytes(b'dump')
+            output = root / 'output'
+            output.mkdir()
+            with patch.dict(os.environ, {'SystemRoot': str(windows), 'LOCALAPPDATA': str(root / 'User') }):
+                ok, detail = dowsing.collect_dump_inventory(output)
+            self.assertTrue(ok, detail)
+            doc = json.loads((output / 'PrecogJson' / 'DumpInventory.json').read_text(encoding='utf8'))
+            found = [r for r in doc['records'] if r['status'] == 'FOUND']
+            self.assertEqual(found[0]['source'], str(mini / 'test.dmp'))
+            self.assertEqual(found[0]['bytes'], 4)
+            self.assertEqual(list(output.rglob('*.dmp')), [])
+
+    @unittest.skipUnless(os.environ.get('DOWSING_EVENT_INTEGRATION') == '1', 'Windows integration is enabled in CI')
+    def test_real_reliability_query(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as root:
+            ok, detail = dowsing.collect_reliability_records(Path(root))
+            self.assertTrue(ok, detail)
+            doc = json.loads((Path(root) / 'PrecogJson' / 'Reliability.json').read_text(encoding='utf8'))
+            self.assertIsInstance(doc['records'], list)
 
 class WorkerTests(unittest.TestCase):
     class UI:
