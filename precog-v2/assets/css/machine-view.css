@@ -32,3 +32,5 @@
 @media(max-width:650px){.dbg .rel-record summary{grid-template-columns:70px 1fr}.dbg .rel-source{grid-column:2}.dbg .dbg-date-settings{grid-template-columns:1fr}}
 
 [data-theme=dark] .dbg .rel-timeline{background:#172130;border-color:#3b4b60}[data-theme=dark] .dbg .rel-day{color:#dbe7f7}[data-theme=dark] .dbg .rel-day:hover{background:#253650}[data-theme=dark] .dbg .rel-day.selected{background:#243b65;border-color:#7399ef}[data-theme=dark] .dbg .rel-bar-track{background:#334155}[data-theme=dark] .dbg .rel-bar{background:#81a8ff}[data-theme=dark] .dbg .rel-count,[data-theme=dark] .dbg .rel-time,[data-theme=dark] .dbg .rel-source,[data-theme=dark] .dbg .rel-chart-heading span,[data-theme=dark] .dbg .rel-list-heading span{color:#b4c4d9}[data-theme=dark] .dbg .rel-record{background:#202b3a;border-color:#3b4b60}[data-theme=dark] .dbg .rel-record-detail,[data-theme=dark] .dbg .dbg-settings-section{border-color:#3b4b60}
+
+[data-theme=dark] .dbg .rel-timeline .rel-day.selected{background:#243b65!important;border-color:#7399ef!important;color:#fff!important}[data-theme=dark] .dbg .rel-timeline .rel-day.selected .rel-count{color:#c7d6f2!important}
