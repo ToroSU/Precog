@@ -43,6 +43,7 @@ createApp({
     const deviceFilterInput = ref(null);
     const deviceOnlyProblem = ref(false);
     const deviceOnlyHighlighted = ref(false);
+    const deviceOnlyOem = ref(false);
     const attentionTab = ref('Device');
     const selectedProblemTab = ref('problem');
     const collapsedDeviceClasses = ref({});
@@ -423,6 +424,7 @@ createApp({
           hwids: dev.hwids || base.hwids || [],
           matchingDrivers: dev.matchingDrivers || [],
           activeDriver: active ? active.name : (base.activeDriver || ''),
+          publishedDriverName: dev.publishedDriverName || '',
           activeDriverStatus: active ? active.status : (base.activeDriverStatus || ''),
           signer: active ? active.signer : (base.signer || ''),
           version: active ? active.ver : (base.version || ''),
@@ -438,6 +440,7 @@ createApp({
       fullDeviceList.value.forEach(dev => {
         if (deviceOnlyProblem.value && !dev.isProblem) return;
         if (deviceOnlyHighlighted.value && !isHighlightedDevice(dev)) return;
+        if (deviceOnlyOem.value && !isOemInstalled(dev)) return;
         const text = [dev.name, dev.instanceId, dev.className, dev.status, dev.problem, dev.activeDriver, dev.signer, dev.version, (dev.matchingDrivers || []).map(d => d.ver || d.version || '').join(' '), (dev.hwids || []).join(' ')].join(' ').toLowerCase();
         if (q && !text.includes(q)) return;
         const cls = dev.className || 'Unknown';
@@ -552,6 +555,7 @@ createApp({
       const dev = node.device || node;
       if (deviceOnlyProblem.value && !node.isProblem) return false;
       if (deviceOnlyHighlighted.value && !isHighlightedDevice(dev)) return false;
+      if (deviceOnlyOem.value && !isOemInstalled(dev)) return false;
 
       const q = deviceKeyword.value.toLowerCase();
       if (!q) return true;
@@ -574,7 +578,7 @@ createApp({
     }
 
     const connectionFilterActive = computed(() =>
-      !!deviceKeyword.value || deviceOnlyProblem.value || deviceOnlyHighlighted.value
+      !!deviceKeyword.value || deviceOnlyProblem.value || deviceOnlyHighlighted.value || deviceOnlyOem.value
     );
 
     const connectionVisibleKeys = computed(() => {
@@ -1221,7 +1225,9 @@ createApp({
       blocks.forEach(block => {
         if (!block.trim() || block.includes('Microsoft PnP Utility')) return;
         const lines = block.split(/\r?\n/);
-        const dev = { instanceId: lines[0].trim(), description: '', deviceClass: '', hwids: [], matchingDrivers: [] };
+        const dev = { instanceId: lines[0].trim(), description: '', deviceClass: '', hwids: [], matchingDrivers: [], publishedDriverName: '' };
+        const topLevel = block.split('Matching Drivers:')[0];
+        dev.publishedDriverName = topLevel.match(/^Driver Name:\s*(.+)$/im)?.[1]?.trim() || '';
         lines.forEach(line => {
           if (line.startsWith('Device Description:')) dev.description = line.split(/:(.+)/)[1]?.trim() || '';
           if (line.startsWith('Class Name:')) dev.deviceClass = line.split(/:(.+)/)[1]?.trim() || '';
@@ -1456,6 +1462,7 @@ createApp({
       return hit ? hit[1] : '•';
     }
 
+    function isOemInstalled(dev) { return /^oem\d+\.inf$/i.test(String(dev?.publishedDriverName || '').trim()); }
     function isHighlightedDevice(dev) { if (!selectedOem.value) return false; return (dev.activeDriver || '').toLowerCase() === (selectedOem.value.publishedName || '').toLowerCase(); }
     function getDriverObjectByName(name) { if (!name) return null; return dismDrivers.value.find(d => d.publishedName.toLowerCase() === String(name).toLowerCase()) || null; }
     function openDriverFromDevice(dev) { const d = getDriverObjectByName(dev.activeDriver); if (d) { selectedOem.value = d; selectedPanel.value = 'driver'; } }
@@ -1502,18 +1509,23 @@ createApp({
     }
 
     const debug = window.PrecogDebug.create(Vue, loadedFileNames, problemDevicesCombined, collectionStatus);
+    const bugCheckDataAvailable = computed(() => Object.values(debug.docs.value).some(doc => {
+      if (doc?.schema !== 'Precog.EventLog.v1') return false;
+      const source = String(doc.source || '').replace(/\\/g, '/').split('/').pop();
+      return /^(?:_eventlog_)?system(?:\.evtx)?$/i.test(source) || (doc.events || []).some(e => String(e.channel || '').toLowerCase() === 'system');
+    }));
     const localDump=window.PrecogLocal.create(Vue,debug);
     const dropListeners={dragenter:onDragEnter,dragover:onDragOver,dragleave:onDragLeave,drop:handleDrop};
     Vue.onMounted(()=>{for(const [name,fn] of Object.entries(dropListeners))window.addEventListener(name,fn);});
     Vue.onUnmounted(()=>{for(const [name,fn] of Object.entries(dropListeners))window.removeEventListener(name,fn);});
     const supplements=window.PrecogSupplements.create(Vue,debug,localDump,loadedFileNames,importNotice,importing);
-    const caseRefs={dismDrivers,pnpDevices,pnpCsvDevices,problemDevices,pnpProblemDevices,pnpProblemCsvDevices,catalogMap,sysInfo,systemSummary,collectionStatus,runLogText,rawWindowsVersionReg,rawOSVersion,rawDxDiagText,rawPowerCfgA,rawPowerCfgRequests,rawPowerCfgLastWake,rawPowerCfgWakeArmed,rawSleepStudyText,rawEnergyReportText,displayAudioCameraRows,usbTypecRows,vendorRows,hardwareInventory,installedAppsWin32,installedAppsAppx,provisionedApps,startupApps,installedUpdates,servicesRows,scheduledTasksRows,rawDefaultAppsText,rawPowerPlanText,rawIPConfigText,rawPnpInterfacesText,rawScheduledTasksText,pnpDeviceStatus,parentDeviceRows,expandedConnectionNodes,oemInfContents,loadedFileNames,loadedSourceName,selectedDevice,selectedOem,deviceKeyword,keyword,deviceOnlyProblem,deviceOnlyHighlighted,collapsedDeviceClasses,filterProvider,filterStatus};
+    const caseRefs={dismDrivers,pnpDevices,pnpCsvDevices,problemDevices,pnpProblemDevices,pnpProblemCsvDevices,catalogMap,sysInfo,systemSummary,collectionStatus,runLogText,rawWindowsVersionReg,rawOSVersion,rawDxDiagText,rawPowerCfgA,rawPowerCfgRequests,rawPowerCfgLastWake,rawPowerCfgWakeArmed,rawSleepStudyText,rawEnergyReportText,displayAudioCameraRows,usbTypecRows,vendorRows,hardwareInventory,installedAppsWin32,installedAppsAppx,provisionedApps,startupApps,installedUpdates,servicesRows,scheduledTasksRows,rawDefaultAppsText,rawPowerPlanText,rawIPConfigText,rawPnpInterfacesText,rawScheduledTasksText,pnpDeviceStatus,parentDeviceRows,expandedConnectionNodes,oemInfContents,loadedFileNames,loadedSourceName,selectedDevice,selectedOem,deviceKeyword,keyword,deviceOnlyProblem,deviceOnlyHighlighted,deviceOnlyOem,collapsedDeviceClasses,filterProvider,filterStatus};
     const initialCase=Object.fromEntries(Object.entries(caseRefs).map(([k,r])=>[k,JSON.parse(JSON.stringify(r.value))]));
     function resetCaseData(){for(const [k,r] of Object.entries(caseRefs))r.value=JSON.parse(JSON.stringify(initialCase[k]));debug.docs.value={};debug.errors.value=[];debug.sleepHtml.value='';debug.sleepReports.value=[];debug.importHistory.value=[];debug.crashControl.value='';debug.consoleUi.showAll();localDump.setZip(null);}
     const studio=window.PrecogStudio.create(Vue,{debug,localDump,selectedPanel,systemSummary,fullDeviceList,dismDrivers,loadedFileNames,collectionStatus,importing,supplements,processInputFiles,openDeviceFromDriver});
     const rawDetailTab=ref('summary');
     const safeEnergyReport=computed(()=>{const doc=new DOMParser().parseFromString(rawEnergyReportText.value,'text/html');const meta=doc.createElement('meta');meta.httpEquiv='Content-Security-Policy';meta.content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'";doc.head.prepend(meta);return '<!DOCTYPE html>'+doc.documentElement.outerHTML;});
-    return { rawDetailTab,safeEnergyReport, exportDrivers: async () => {try {await window.PrecogUi.exportDrivers([['Published INF','Original INF','Provider','Class','Driver Version','Driver Date','Device Name','HWID'],...finalFilteredDrivers.value.map(d=>{const m=getMatchedPnpDevices(d);return [d.publishedName,d.originalName,d.providerName,d.className,d.version,d.date,[...new Set(m.map(x=>x.description||x.name||''))].join('\n'),[...new Set(m.flatMap(x=>x.hwids||[]))].join('\n')]})]);}catch(e){importNotice.value='Excel 匯出失敗：'+e.message;}}, exportApps: async () => { try { await window.PrecogUi.exportApps(combinedInstalledApps.value); } catch(e) { importNotice.value="Excel 匯出失敗："+e.message; } }, studio,supplements,closeSettingsBackdrop,darkTheme,toggleTheme,importNotice,importing,openLogPicker,openLargeDump,localDump,triage:debug.consoleUi, debug, dragOver, loadedFileNames, loadedSourceName, selectedPanel, deviceManagerView, keyword, driverFilterInput, clearDriverFilter, filterProvider, filterStatus, selectedOem, selectedDevice, deviceKeyword, deviceFilterInput, clearDeviceFilter, deviceOnlyProblem, deviceOnlyHighlighted, attentionTab, selectedProblemTab, collapsedDeviceClasses, dismDrivers, pnpDevices, pnpCsvDevices, problemDevices, pnpProblemDevices, pnpProblemCsvDevices, catalogMap, sysInfo, systemSummary, collectionStatus, runLogText, rawWindowsVersionReg, winRegParsed, statusOptions, hasData, providers, systemHeadline, windowsReleaseLabel, secureBootClass, problemDevicesCombined, ghostDevices, summaryCards, collectionOkCount, collectionMissingCount, systemHealthLoadedCount, systemInfoGeneratedTime, hardwareSummaryRows, finalFilteredDrivers, matchedPnpDevices, fullDeviceList, filteredDeviceGroups, disabledDevices, platformHealthCards, powerRequestStatus, healthStatusClass, rawDxDiagText, rawPowerCfgA, rawPowerCfgRequests, rawPowerCfgLastWake, rawPowerCfgWakeArmed, rawSleepStudyText, rawEnergyReportText, displayAudioCameraRows, usbTypecRows, vendorRows, hardwareInventory, platformConfigurationSections, platformConfigurationHeadline, resetTool, handleBatchUpload, handleZipUpload, handleDrop, checkOemStatus, statusLabel, badgeClass, getProblemData, getSignerSummary, isNonWhql, collectionBadgeClass, driverStatusClass, getCatalogFileName, jsonFilter, regFilter, filteredSystemSummary, filteredWinReg, onDragEnter, onDragOver, onDragLeave, analyzeDriver, showDecodedReg, formatRegValue, formatBiosReleaseDate, getDeviceHuntInfo, navClass, isHighlightedDevice, getDriverObjectByName, openDriverFromDevice, openDeviceFromDriver, openProblemDevice, showDeviceOverview, getDeviceCategoryEmoji, isGhostProblemRecord, isDeviceClassCollapsed, toggleDeviceClass, openFolderPicker, openZipPicker, installedAppsWin32, installedAppsAppx, provisionedApps, startupApps, installedUpdates, servicesRows, scheduledTasksRows, showMicrosoftApps, appFilterKeyword, appFilterInput, appPublisherFilter, appAudienceFilter, startupAppsExpanded, appPublisherOptions, setAppAudience, clearAppFilter, allCombinedInstalledApps, combinedInstalledApps, allStartupApps, filteredStartupApps, appsOverviewCards, rawDefaultAppsText, rawPowerPlanText, rawIPConfigText, rawPnpInterfacesText, rawScheduledTasksText, pnpDeviceStatus, parentDeviceRows, expandedConnectionNodes,
+    return { rawDetailTab,safeEnergyReport, bugCheckDataAvailable, exportDrivers: async () => {try {await window.PrecogUi.exportDrivers([['Published INF','Original INF','Provider','Class','Driver Version','Driver Date','Device Name','HWID'],...finalFilteredDrivers.value.map(d=>{const m=getMatchedPnpDevices(d);return [d.publishedName,d.originalName,d.providerName,d.className,d.version,d.date,[...new Set(m.map(x=>x.description||x.name||''))].join('\n'),[...new Set(m.flatMap(x=>x.hwids||[]))].join('\n')]})]);}catch(e){importNotice.value='Excel 匯出失敗：'+e.message;}}, exportApps: async () => { try { await window.PrecogUi.exportApps(combinedInstalledApps.value); } catch(e) { importNotice.value="Excel 匯出失敗："+e.message; } }, studio,supplements,closeSettingsBackdrop,darkTheme,toggleTheme,importNotice,importing,openLogPicker,openLargeDump,localDump,triage:debug.consoleUi, debug, dragOver, loadedFileNames, loadedSourceName, selectedPanel, deviceManagerView, keyword, driverFilterInput, clearDriverFilter, filterProvider, filterStatus, selectedOem, selectedDevice, deviceKeyword, deviceFilterInput, clearDeviceFilter, deviceOnlyProblem, deviceOnlyHighlighted, deviceOnlyOem, attentionTab, selectedProblemTab, collapsedDeviceClasses, dismDrivers, pnpDevices, pnpCsvDevices, problemDevices, pnpProblemDevices, pnpProblemCsvDevices, catalogMap, sysInfo, systemSummary, collectionStatus, runLogText, rawWindowsVersionReg, winRegParsed, statusOptions, hasData, providers, systemHeadline, windowsReleaseLabel, secureBootClass, problemDevicesCombined, ghostDevices, summaryCards, collectionOkCount, collectionMissingCount, systemHealthLoadedCount, systemInfoGeneratedTime, hardwareSummaryRows, finalFilteredDrivers, matchedPnpDevices, fullDeviceList, filteredDeviceGroups, disabledDevices, platformHealthCards, powerRequestStatus, healthStatusClass, rawDxDiagText, rawPowerCfgA, rawPowerCfgRequests, rawPowerCfgLastWake, rawPowerCfgWakeArmed, rawSleepStudyText, rawEnergyReportText, displayAudioCameraRows, usbTypecRows, vendorRows, hardwareInventory, platformConfigurationSections, platformConfigurationHeadline, resetTool, handleBatchUpload, handleZipUpload, handleDrop, checkOemStatus, statusLabel, badgeClass, getProblemData, getSignerSummary, isNonWhql, collectionBadgeClass, driverStatusClass, getCatalogFileName, jsonFilter, regFilter, filteredSystemSummary, filteredWinReg, onDragEnter, onDragOver, onDragLeave, analyzeDriver, showDecodedReg, formatRegValue, formatBiosReleaseDate, getDeviceHuntInfo, navClass, isHighlightedDevice, getDriverObjectByName, openDriverFromDevice, openDeviceFromDriver, openProblemDevice, showDeviceOverview, getDeviceCategoryEmoji, isGhostProblemRecord, isDeviceClassCollapsed, toggleDeviceClass, openFolderPicker, openZipPicker, installedAppsWin32, installedAppsAppx, provisionedApps, startupApps, installedUpdates, servicesRows, scheduledTasksRows, showMicrosoftApps, appFilterKeyword, appFilterInput, appPublisherFilter, appAudienceFilter, startupAppsExpanded, appPublisherOptions, setAppAudience, clearAppFilter, allCombinedInstalledApps, combinedInstalledApps, allStartupApps, filteredStartupApps, appsOverviewCards, rawDefaultAppsText, rawPowerPlanText, rawIPConfigText, rawPnpInterfacesText, rawScheduledTasksText, pnpDeviceStatus, parentDeviceRows, expandedConnectionNodes,
       connectionTopology, connectionTreeRows, connectionFilterActive,
       isConnectionExpanded, toggleConnectionNode, selectConnectionDevice, getParentConnection,
       activeSystemSection, getDeviceStatus, scrollSystemSection, operationsLogCards,
