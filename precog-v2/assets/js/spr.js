@@ -12,14 +12,14 @@
           if(html[i]===quote){closed=true;break;}
           if(html[i]==='\\'){raw+=html[i]+(html[++i]||'');}else raw+=html[i];
         }
-        if(!closed)throw Error('未完整的 SleepStudy 字串');
+        if(!closed)throw Error('SleepStudy 字串不完整');
         if(quote==='"')out+='"'+raw+'"';
         else {if(/\\(?!['\\])/.test(raw))throw Error('不支援的 SleepStudy escape');out+=JSON.stringify(raw.replace(/\\(['\\])/g,'$1'));}
       }else{
         out+=c;if(c==='{')depth++;if(c==='}'&&--depth===0)return JSON.parse(out);
       }
     }
-    throw Error('未完整的 SleepStudy 資料');
+    throw Error('SleepStudy 資料不完整');
   }
   function parse(html){
     const data=extract(html);if(!data)return null;

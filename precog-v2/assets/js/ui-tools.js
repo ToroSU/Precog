@@ -6,7 +6,7 @@
    try{t.select();if(!document.execCommand('copy'))throw Error('Clipboard unavailable');}finally{t.remove();focus?.focus();}
   }this.copied=true;clearTimeout(this.timer);this.timer=setTimeout(()=>this.copied=false,1400);
   }catch{this.error=true;}
- }},beforeUnmount(){clearTimeout(this.timer)},template:`<span class="copy-value"><span>{{value}}</span><button v-if="value && value!=='N/A'" class="copy-action" :class="{copied}" type="button" :aria-label="'複製 '+value" :title="error?'複製失敗，請選取文字複製':copied?'已複製':'複製'" @click.stop="copy">{{error?'!':copied?'✓':'⧉'}}</button><span class="sr-only" role="status">{{copied?'已複製':error?'複製失敗':''}}</span></span>`};
+ }},beforeUnmount(){clearTimeout(this.timer)},template:`<span class="copy-value"><span>{{value}}</span><button v-if="value && value!=='N/A'" class="copy-action" :class="{copied}" type="button" :aria-label="'複製 '+value" :title="error?'複製失敗，請手動複製':copied?'已複製':'複製'" @click.stop="copy">{{error?'!':copied?'✓':'⧉'}}</button><span class="sr-only" role="status">{{copied?'已複製':error?'複製失敗':''}}</span></span>`};
  const xml=s=>String(s??'').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
  async function workbook(apps, table=null, sheet="Applications"){
   const zip=new JSZip();

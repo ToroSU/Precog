@@ -6,7 +6,7 @@
  try{
  if(file.size>100000000)throw Error('超過 100 MB；大型 Dump 請使用「開啟大型 Dump」');
  const bytes=await file.arrayBuffer(),digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))).map(x=>x.toString(16).padStart(2,'0')).join('');
- if(names.value.some(n=>n.startsWith('Supplement/'+digest.slice(0,16)+'/'))){record.status='DUPLICATE';record.reason='相同內容已補充過';debug.importHistory.value.push(record);continue;}
+ if(names.value.some(n=>n.startsWith('Supplement/'+digest.slice(0,16)+'/'))){record.status='DUPLICATE';record.reason='已補充相同內容';debug.importHistory.value.push(record);continue;}
  path='Supplement/'+digest.slice(0,16)+'/'+file.name;
  let doc=null,text='';const ext=file.name.split('.').pop().toLowerCase();
  if(ext==='evtx')doc=await local.convert(file);

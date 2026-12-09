@@ -1123,7 +1123,7 @@ createApp({
         for (const entry of entries) {
           const lower = entry.name.toLowerCase();
           if (!/\.(txt|csv|json|html|inf|log|xml|wer)$/i.test(lower)) continue;
-          if (entry._data?.uncompressedSize > 30_000_000) { debug.errors.value.push({source:entry.name,reason:'文字檔超過 30 MB，未在瀏覽器展開'}); continue; }
+          if (entry._data?.uncompressedSize > 30_000_000) { debug.errors.value.push({source:entry.name,reason:'文字檔超過 30 MB，未展開'}); continue; }
           try{const text = await entry.async('text');parseLoadedFile(entry.name, text);}catch(e){debug.errors.value.push({source:entry.name,reason:'解析失敗：'+e.message});}
         }
       } catch (err) {
