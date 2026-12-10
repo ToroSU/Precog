@@ -31,6 +31,10 @@ GitHub Actions 的 artifact 有保存期限，下載時可能需要登入 GitHub
 
 Precog 的 HTML 會載入外部 Vue、JSZip 與 Tailwind 資源，使用時需要能連線至相關 CDN。Repository 內的 `precog-v2/` 不包含 Precog-Local 與 debugger；僅靠 HTML 可查看已轉換的資料和 Dump 清單，不能直接分析 Dump 內容。
 
+## Precog v2.1.0
+
+本版改善深色模式在裝置、驅動、應用程式與事件清單中的對比，並調整 Banner、側邊欄與互動狀態。System Power 頁面內容與樣式維持原有設計。
+
 ## 收集與檢視範圍
 
 | 資料 | Dowsing | Precog |
