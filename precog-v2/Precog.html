@@ -18,6 +18,7 @@
 <link rel="stylesheet" href="./assets/css/ui-revision.css">
   <link rel="stylesheet" href="./assets/css/rework.css" />
   <link rel="stylesheet" href="./assets/css/machine-view.css" />
+  <link rel="stylesheet" href="./assets/css/workspace.css" />
 </head>
 <body class="bg-slate-100 text-slate-800">
   <div id="app" class="nx-app">
@@ -28,7 +29,7 @@
     <input id="folderInput" type="file" webkitdirectory directory multiple hidden @change="handleBatchUpload">
     <input id="logInput" type="file" multiple accept=".evtx,.dmp,.mdmp,.html,.json,.txt,.xml,.wer" hidden @change="handleBatchUpload">
     <input id="zipInput" type="file" accept=".zip,application/zip" hidden @change="handleZipUpload">
-    <header class="nx-header"><div class="nx-brand"><span class="nx-mark">P</span><div class="nx-brand-name"><strong>Precog</strong><small>v2.0.261016.2 · rework preview</small></div></div><div v-if="hasData" class="nx-identity"><strong>{{systemHeadline.model||systemSummary.ComputerName||'未提供機台識別'}}</strong><span>{{systemHeadline.sku||studio.scopeLabel.value}} · {{loadedSourceName}}</span></div><div class="nx-header-actions"><button class="nx-button" @click="toggleTheme">{{darkTheme?'☀ 淺色':'☾ 深色'}}</button></div></header>
+    <header class="nx-header" :class="{'nx-header-loaded':hasData}"><div class="nx-brand"><span class="nx-mark">P</span><div class="nx-brand-name"><strong>Precog</strong><small>v2.1.0</small></div></div><div v-if="hasData" class="nx-identity"><strong>{{systemHeadline.model||systemSummary.ComputerName||'未提供機台識別'}}</strong><span>{{systemHeadline.sku||studio.scopeLabel.value}} · {{loadedSourceName}}</span></div><div class="nx-header-actions"><button class="nx-button" @click="toggleTheme">{{darkTheme?'☀ 淺色':'☾ 深色'}}</button></div></header>
     <section v-if="!hasData" class="nx-welcome rework-welcome"><div class="rework-welcome-inner"><div class="rework-eyebrow">SYSTEM SNAPSHOT · DIAGNOSTICS</div><div class="nx-drop-zone rework-drop"><div class="rework-drop-icon" aria-hidden="true">↧</div><h2>Drop files here or…</h2><div class="nx-welcome-actions"><button class="nx-primary" @click="openZipPicker">選擇 ZIP</button><button class="nx-button" @click="openLogPicker">選擇 Log</button></div></div><p class="rework-hint"></p></div></section>
     <template v-else>
       <div class="nx-layout"><aside class="nx-sidebar"><div class="nx-mode-switch" aria-label="工作區"><button :class="{active:!studio.isDebug.value}" @click="studio.switchMode(false)">▦　Machine View</button><button :class="{active:studio.isDebug.value}" @click="studio.switchMode(true)">◉　Debug</button></div><hr class="nx-mode-divider"><nav v-if="!studio.isDebug.value" class="nx-nav"><button v-for="item in studio.machineTabs" :class="{active:selectedPanel===item.id}" @click="selectedPanel=item.id; if(item.id==='overview') selectedOem=null">{{item.label}}</button></nav><nav v-else class="nx-nav"><button :class="{active:selectedPanel==='investigate'}" @click="selectedPanel='investigate'">Findings</button><button :class="{active:selectedPanel==='debug'}" @click="selectedPanel='debug'">Evidence</button></nav><div class="nx-sidebar-bottom"><details class="nx-more"><summary title="更多功能" aria-label="更多功能">•••</summary><div><button class="nx-button" @click="studio.openSources">來源與收集結果</button><button class="nx-button" :disabled="importing||localDump.busy.value" @click="localDump.exportZip">儲存案件 ZIP</button></div></details><button class="nx-reload" :disabled="importing||localDump.busy.value" @click="resetTool">Reload</button></div></aside><main class="nx-main">
@@ -152,7 +153,7 @@
               </div>
               <div v-show="!isDeviceClassCollapsed(group.className)" class="divide-y divide-slate-100">
                 <div v-for="dev in group.devices" :key="dev.instanceId" @click="selectedDevice=dev"
-                     :class="['p-2.5 text-sm cursor-pointer border-l-4', selectedDevice && selectedDevice.instanceId===dev.instanceId ? 'bg-blue-50 border-l-blue-600' : isHighlightedDevice(dev) ? 'bg-blue-50/60 border-l-blue-400' : dev.isProblem ? 'bg-red-50 border-l-red-400' : dev.isGhost ? 'bg-amber-50/60 border-l-amber-300' : 'border-l-transparent hover:bg-slate-50']">
+                     :class="['pc-device-row p-2.5 text-sm cursor-pointer border-l-4', {'is-selected':selectedDevice && selectedDevice.instanceId===dev.instanceId}, selectedDevice && selectedDevice.instanceId===dev.instanceId ? 'bg-blue-50 border-l-blue-600' : isHighlightedDevice(dev) ? 'bg-blue-50/60 border-l-blue-400' : dev.isProblem ? 'bg-red-50 border-l-red-400' : dev.isGhost ? 'bg-amber-50/60 border-l-amber-300' : 'border-l-transparent hover:bg-slate-50']">
                   <div class="flex items-start justify-between gap-2">
                     <div :class="['font-bold min-w-0 truncate', dev.isGhost ? 'text-slate-500' : 'text-slate-900']">{{ dev.name }}</div>
                     <span v-if="dev.isProblem" class="pc-badge px-2 py-1 text-[10px] font-black bg-red-100 text-red-700 shrink-0">PROBLEM</span>
@@ -184,7 +185,7 @@
                     v-for="row in connectionTreeRows"
                     :key="row.key"
                     @click="selectConnectionDevice(row)"
-                    :class="['connection-tree-row cursor-pointer border-l-4',
+                    :class="['connection-tree-row pc-device-row cursor-pointer border-l-4', {'is-selected':selectedDevice && String(selectedDevice.instanceId || '').toLowerCase()===row.key},
                       selectedDevice && String(selectedDevice.instanceId || '').toLowerCase()===row.key
                         ? 'bg-blue-50 border-l-blue-600'
                         : row.isProblem
@@ -266,14 +267,14 @@
               <div v-if="selectedDevice.deviceStatus" class="rounded-2xl border border-slate-200 overflow-hidden">
                 <div class="pc-section-heading flex items-center justify-between gap-3">
                   <div><h3 class="font-black">Device Status</h3></div>
-                  <span :class="['px-3 py-1 rounded-full text-xs font-black', selectedDevice.deviceStatus.ProblemCode && Number(selectedDevice.deviceStatus.ProblemCode)!==0 ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-700']">Code {{ selectedDevice.deviceStatus.ProblemCode ?? 0 }}</span>
+                  <span :class="['pc-device-code px-3 py-1 rounded-full text-xs font-black', selectedDevice.deviceStatus.ProblemCode && Number(selectedDevice.deviceStatus.ProblemCode)!==0 ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-700']">Code {{ selectedDevice.deviceStatus.ProblemCode ?? 0 }}</span>
                 </div>
                 <div class="p-4 grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
                   <div class="rounded-xl bg-slate-50 border p-3"><div class="card-label">Problem Name</div><div class="mt-1 font-bold break-all">{{ selectedDevice.deviceStatus.ProblemName || 'CM_PROB_NONE' }}</div></div>
                   <div class="rounded-xl bg-slate-50 border p-3"><div class="card-label">Problem Status</div><div class="mt-1 font-bold font-mono break-all">{{ selectedDevice.deviceStatus.ProblemStatus || selectedDevice.deviceStatus.ProblemStatusHex || '0x00000000' }}</div></div>
                   <div class="rounded-xl bg-slate-50 border p-3"><div class="card-label">Driver Loaded</div><div :class="['mt-1 font-bold', selectedDevice.deviceStatus.DriverLoaded ? 'text-emerald-700' : 'text-slate-600']">{{ selectedDevice.deviceStatus.DriverLoaded ? 'Yes' : 'No' }}</div></div>
                   <div class="rounded-xl bg-slate-50 border p-3"><div class="card-label">Device Started</div><div :class="['mt-1 font-bold', selectedDevice.deviceStatus.DeviceStarted ? 'text-emerald-700' : 'text-red-700']">{{ selectedDevice.deviceStatus.DeviceStarted ? 'Yes' : 'No' }}</div></div>
-                  <div class="rounded-xl bg-slate-50 border p-3 md:col-span-2"><div class="card-label">DevNode Flags</div><div class="mt-2 flex flex-wrap gap-2"><span v-for="flag in (selectedDevice.deviceStatus.DevNodeFlags || [])" :key="flag" :class="['px-2 py-1 rounded-lg text-[11px] font-bold', flag==='DN_HAS_PROBLEM' ? 'bg-red-100 text-red-700' : 'bg-slate-200 text-slate-700']">{{ flag }}</span><span v-if="!(selectedDevice.deviceStatus.DevNodeFlags || []).length" class="text-slate-400">None</span></div><div class="text-[11px] text-slate-400 mt-2 font-mono">{{ selectedDevice.deviceStatus.DevNodeStatusHex || selectedDevice.deviceStatus.DevNodeStatusRaw || '' }}</div></div>
+                  <div class="rounded-xl bg-slate-50 border p-3 md:col-span-2"><div class="card-label">DevNode Flags</div><div class="mt-2 flex flex-wrap gap-2"><span v-for="flag in (selectedDevice.deviceStatus.DevNodeFlags || [])" :key="flag" :class="['pc-device-flag px-2 py-1 rounded-lg text-[11px] font-bold', flag==='DN_HAS_PROBLEM' ? 'bg-red-100 text-red-700' : 'bg-slate-200 text-slate-700']">{{ flag }}</span><span v-if="!(selectedDevice.deviceStatus.DevNodeFlags || []).length" class="text-slate-400">None</span></div><div class="text-[11px] text-slate-400 mt-2 font-mono">{{ selectedDevice.deviceStatus.DevNodeStatusHex || selectedDevice.deviceStatus.DevNodeStatusRaw || '' }}</div></div>
                   <div class="rounded-xl bg-slate-50 border p-3 md:col-span-2"><div class="card-label">Configuration Flags</div><div class="mt-2 flex flex-wrap gap-2"><span v-for="flag in (selectedDevice.deviceStatus.ConfigFlags || [])" :key="flag" class="px-2 py-1 rounded-lg text-[11px] font-bold bg-amber-100 text-amber-700">{{ flag }}</span><span v-if="!(selectedDevice.deviceStatus.ConfigFlags || []).length" class="text-slate-400">None</span></div><div class="text-[11px] text-slate-400 mt-2 font-mono">{{ selectedDevice.deviceStatus.ConfigFlagsHex || selectedDevice.deviceStatus.ConfigFlagsRaw || '' }}</div></div>
                 </div>
               </div>
@@ -638,7 +639,7 @@
                 </div>
               </div>
               <div v-show="rawDetailTab==='windows'">
-                <div class="flex items-center justify-between mb-3 gap-3"><div class="flex items-center gap-2"><h3 class="font-black">Windows Version (Parsed)</h3><button @click="showDecodedReg = !showDecodedReg" class="text-xs px-2 py-1 rounded border bg-white hover:bg-slate-50">{{ showDecodedReg ? 'Decoded' : 'Raw' }}</button></div><input v-model.trim="regFilter" placeholder="Filter key..." class="text-sm border rounded px-2 py-1"></div>
+                <div class="flex items-center justify-between mb-3 gap-3"><div class="flex items-center gap-2"><h3 class="font-black">Windows Version (Parsed)</h3><button @click="showDecodedReg = !showDecodedReg" class="pc-decoded-toggle text-xs px-2 py-1 rounded border bg-white hover:bg-slate-50">{{ showDecodedReg ? 'Decoded' : 'Raw' }}</button></div><input v-model.trim="regFilter" placeholder="Filter key..." class="text-sm border rounded px-2 py-1"></div>
                 <div class="raw-kv-list max-h-[420px] overflow-y-auto custom-scrollbar pr-1">
                   <div v-for="(value,key) in filteredWinReg" :key="key" class="raw-kv-row"><div class="raw-kv-key">{{ key }}</div><div class="raw-kv-value">{{ formatRegValue(key, value) }}</div></div>
                 </div>
@@ -681,7 +682,7 @@
               </select>
             </div>
             <div class="grid grid-cols-2 md:grid-cols-4 gap-2">
-              <button v-for="opt in statusOptions" :key="opt" @click="filterStatus=opt" :class="['rounded-xl px-3 py-2 text-xs font-bold border', filterStatus===opt ? 'bg-slate-900 text-white border-slate-900' : 'bg-white hover:bg-slate-50']">{{ opt }}</button>
+              <button v-for="opt in statusOptions" :key="opt" @click="filterStatus=opt" :class="['pc-driver-filter rounded-xl px-3 py-2 text-xs font-bold border', {'is-active':filterStatus===opt}, filterStatus===opt ? 'bg-slate-900 text-white border-slate-900' : 'bg-white hover:bg-slate-50']">{{ opt }}</button>
             </div>
           </div>
           <div class="p-3 border-b bg-white text-xs text-slate-500 flex items-center justify-between shrink-0">
@@ -689,7 +690,7 @@
             <span>{{ loadedFileNames.length }} files loaded</span>
           </div>
           <div class="flex-1 overflow-y-auto custom-scrollbar divide-y divide-slate-100 min-h-0">
-            <div v-for="d in finalFilteredDrivers" :key="d.publishedName" @click="selectedOem=d; selectedPanel='driver'" :class="['p-4 cursor-pointer border-l-4 transition', selectedOem && selectedOem.publishedName===d.publishedName ? 'bg-blue-50 border-l-blue-600' : 'border-l-transparent hover:bg-slate-50']">
+            <div v-for="d in finalFilteredDrivers" :key="d.publishedName" @click="selectedOem=d; selectedPanel='driver'" :class="['pc-driver-row p-4 cursor-pointer border-l-4 transition', {'is-selected':selectedOem && selectedOem.publishedName===d.publishedName}, selectedOem && selectedOem.publishedName===d.publishedName ? 'bg-blue-50 border-l-blue-600' : 'border-l-transparent hover:bg-slate-50']">
               <div class="flex items-start justify-between gap-3">
                 <div class="min-w-0">
                   <div class="font-black text-slate-900 truncate text-sm">{{ d.publishedName }}</div>

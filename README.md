@@ -80,6 +80,6 @@ Precog/
 
 ## 目前狀態
 
-Dowsing **v0.5.0-preview**；Precog **v2 rework preview**，以 `Precog-2.0-20261016-r2` 為基礎。兩者仍持續完善；收集結果和規則判讀用於協助調查，需搭配原始資料確認。
+Dowsing **v0.5.0-preview**；Precog **v2.1.0**，以 `Precog-2.0-20261016-r2` 為基礎。兩者仍持續完善；收集結果和規則判讀用於協助調查，需搭配原始資料確認。
 
 作者：Toro。授權條款尚未指定。

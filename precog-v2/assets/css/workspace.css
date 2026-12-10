@@ -1,0 +1,53 @@
+/* Precog v2.1 workspace styles and scoped contrast fixes. */
+.nx-app { --pv-header:rgba(255,255,255,.92); --pv-sidebar:linear-gradient(145deg,#fbfdff 0%,#f3f7ff 65%,#f8faff 100%); --pv-edge:rgba(83,113,157,.19); --pv-hover:#eaf1fc; --pv-active:#e4edfd; --pv-text:#283e5d; }
+.nx-header.nx-header-loaded{height:68px;position:relative;z-index:4;background:var(--pv-header);border-bottom:1px solid var(--pv-edge);box-shadow:0 5px 22px rgba(38,68,110,.035);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+.nx-header-loaded .nx-brand{gap:10px}.nx-header-loaded .nx-identity{padding-left:22px;border-left:1px solid var(--pv-edge);gap:2px}.nx-header-loaded .nx-header-actions .nx-button{border-color:#d1dceb;background:rgba(255,255,255,.7);color:#334a6a;border-radius:10px;min-width:68px;transition:background-color .16s,border-color .16s,color .16s}
+.nx-header-loaded .nx-header-actions .nx-button:hover{background:#edf3fc;border-color:#aabfdd}
+.nx-sidebar{position:relative;z-index:3;background:var(--pv-sidebar);border-right:1px solid var(--pv-edge);box-shadow:5px 0 22px rgba(38,68,110,.025)}
+.nx-sidebar .nx-mode-switch button,.nx-sidebar .nx-nav button{transition:background-color .16s ease,color .16s ease,border-color .16s ease,box-shadow .16s ease}
+.nx-sidebar .nx-mode-switch button:not(.active):hover,.nx-sidebar .nx-nav button:not(.active):hover{background:var(--pv-hover);color:#244467}
+.nx-sidebar .nx-mode-switch button.active,.nx-sidebar .nx-nav button.active{background:var(--pv-active);color:#214fae}
+.nx-sidebar .nx-mode-divider{border-color:var(--pv-edge)}
+.nx-sidebar .nx-more summary{color:#526783;border-radius:9px;transition:background-color .16s,color .16s}.nx-sidebar .nx-more summary:hover{background:var(--pv-hover);color:#244467}
+.nx-sidebar .nx-more>div{background:rgba(255,255,255,.95);border:1px solid #cbd9eb;box-shadow:0 12px 32px #1c315522;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+.nx-sidebar .nx-reload{height:39px;box-sizing:border-box;background:#f2f6fc;color:#385270;border:1px solid #ccd9e8;border-radius:9px;transition:background-color .16s,border-color .16s,color .16s}.nx-sidebar .nx-reload:hover{background:#e2ecfb;border-color:#a9c0e1;color:#173f8c}
+html[data-theme=dark] .nx-app{--pv-header:rgba(25,35,48,.94);--pv-sidebar:linear-gradient(145deg,#1b2635 0%,#182332 65%,#192637 100%);--pv-edge:rgba(152,176,209,.20);--pv-hover:#2a3c50;--pv-active:#304b68;--pv-text:#d5e2f2}
+html[data-theme=dark] .nx-header.nx-header-loaded{background:var(--pv-header);border-color:var(--pv-edge)}
+html[data-theme=dark] .nx-header-loaded .nx-header-actions .nx-button{background:#253448!important;color:#e1ebf8!important;border-color:#50627a!important}
+html[data-theme=dark] .nx-header-loaded .nx-header-actions .nx-button:hover{background:#30445c!important;border-color:#7591b4!important}
+html[data-theme=dark] .nx-sidebar{background:var(--pv-sidebar);border-color:var(--pv-edge);box-shadow:6px 0 24px #060e1b24}
+html[data-theme=dark] .nx-sidebar .nx-mode-switch button:not(.active){background:transparent!important;color:#c1cfdf!important;border-color:transparent!important}
+html[data-theme=dark] .nx-sidebar .nx-mode-switch button:not(.active):hover,html[data-theme=dark] .nx-sidebar .nx-nav button:not(.active):hover{background:#2a3d52!important;color:#f1f7ff!important}
+html[data-theme=dark] .nx-sidebar .nx-mode-switch button.active,html[data-theme=dark] .nx-sidebar .nx-nav button.active{background:#304b68!important;color:#fff!important;border-color:#526c8a!important}
+html[data-theme=dark] .nx-sidebar .nx-nav button{color:#c4d2e2}
+html[data-theme=dark] .nx-sidebar .nx-more summary{color:#c0d0e2}html[data-theme=dark] .nx-sidebar .nx-more summary:hover{background:#2a3d52;color:#fff}
+html[data-theme=dark] .nx-sidebar .nx-more>div{background:rgba(32,45,62,.97);border-color:#50647e}
+html[data-theme=dark] .nx-sidebar .nx-reload{background:#25364b;color:#e1ebf7;border-color:#536980}html[data-theme=dark] .nx-sidebar .nx-reload:hover{background:#334b66;color:#fff;border-color:#819ab8}
+/* Dark rows: style only the pages identified in the design notes. */
+html[data-theme=dark] .mv-device-manager .pc-device-row:not(.is-selected):hover,
+html[data-theme=dark] .mv-driver .pc-driver-row:not(.is-selected):hover,
+html[data-theme=dark] .mv-apps tbody tr:hover,
+html[data-theme=dark] .mv-system-details tbody tr:hover{background:#2a3b4e!important}
+html[data-theme=dark] .mv-device-manager .pc-device-row.is-selected:hover,
+html[data-theme=dark] .mv-driver .pc-driver-row.is-selected:hover{background:#243b51!important}
+html[data-theme=dark] .mv-device-manager .pc-device-row:hover :is([class*="text-slate-"],[class*="text-gray-"]),
+html[data-theme=dark] .mv-driver .pc-driver-row:hover :is([class*="text-slate-"],[class*="text-gray-"]),
+html[data-theme=dark] .mv-apps tbody tr:hover :is([class*="text-slate-"],[class*="text-gray-"]),
+html[data-theme=dark] .mv-system-details tbody tr:hover :is([class*="text-slate-"],[class*="text-gray-"]){color:#e5edf8!important}
+html[data-theme=dark] .mv-driver .nx-driver-heading~div button{color:#e0eaf7}
+html[data-theme=dark] .mv-driver button[class~="bg-white"]{background:#243346!important;color:#e1ebf8!important;border-color:#53677e!important}
+html[data-theme=dark] .mv-driver button[class~="bg-white"]:hover{background:#30455b!important}
+html[data-theme=dark] .mv-system-details .pc-decoded-toggle{background:#27384c!important;color:#e3edf9!important;border-color:#72859e!important}
+html[data-theme=dark] .mv-system-details .pc-decoded-toggle:hover{background:#354d68!important}
+html[data-theme=dark] .mv-device-manager .pc-device-flag:not([class~="bg-red-100"]){background:#dfe7f1!important;color:#253a53!important}
+html[data-theme=dark] .mv-device-manager .pc-badge[class~="bg-blue-100"]{background:#dbeafe!important;color:#17499c!important}
+html[data-theme=dark] .mv-device-manager .pc-device-code[class~="bg-emerald-100"],html[data-theme=dark] .mv-driver span[class~="bg-emerald-100"]{background:#d1fae5!important;color:#065f46!important}
+html[data-theme=dark] .mv-driver span[class~="bg-amber-100"],html[data-theme=dark] .mv-driver span[class~="bg-yellow-100"]{background:#fef3c7!important;color:#854d0e!important}
+html[data-theme=dark] .mv-driver span[class~="bg-red-100"],html[data-theme=dark] .mv-device-manager .pc-device-code[class~="bg-red-100"],html[data-theme=dark] .mv-device-manager .pc-device-flag[class~="bg-red-100"]{background:#fee2e2!important;color:#991b1b!important}
+html[data-theme=dark] .dbg tr.pick:hover .event-title,html[data-theme=dark] .dbg tr.pick:hover td{color:#e5edf8!important}
+@media(max-width:850px){.nx-header.nx-header-loaded{height:66px}.nx-header-loaded .nx-identity{padding-left:12px}}
+@media(prefers-reduced-motion:reduce){.nx-sidebar :is(button,summary),.nx-header-loaded .nx-button{transition:none!important}}
+
+html[data-theme=dark] .mv-driver .pc-driver-filter.is-active{background:#385d9e!important;color:#fff!important;border-color:#6a8dca!important}
+html[data-theme=dark] .mv-driver .pc-driver-filter:not(.is-active){background:#243346!important;color:#e1ebf8!important;border-color:#53677e!important}
+html[data-theme=dark] .mv-driver .pc-driver-filter:not(.is-active):hover{background:#30455b!important}
