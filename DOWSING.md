@@ -1,4 +1,4 @@
-# Dowsing v0.5.0-preview
+# Dowsing v0.6.2-preview
 
 Dowsing 在 Windows 收集系統與診斷資料，輸出供 Precog 開啟的 ZIP。此版本仍在持續完善，並非舊版所有收集選項的完整替代品。
 
@@ -12,6 +12,10 @@ Dowsing 在 Windows 收集系統與診斷資料，輸出供 Precog 開啟的 ZIP
 輸出檔案位於程式執行時的工作目錄，名稱為 `Logs_<Windows帳號>_<YYMMDD_HHMM>.zip`。同名時會加上編號，避免覆寫。
 
 收集期間可取消：程式會中止工作並清除本次輸出。成功時只保留驗證過的 ZIP；壓縮失敗時保留收集資料。複製與清除操作不會修改原始 Log 或 Dump。
+
+## 收集狀態
+
+ZIP 包含 `_CollectionStatus.txt`、`_RunLog.txt` 與 `_CollectionManifest.json`。JSON 記錄模式、版本、項目結果和壓縮前的檔案清單，供 Precog 的 Collection Status 使用。清單不包含自己，且檔案存在不代表內容完整。Installed Updates 若查詢失敗，會保留錯誤資訊與可能不完整的 CSV。
 
 ## 診斷資料與限制
 

@@ -232,6 +232,9 @@ class WorkerTests(unittest.TestCase):
             with zipfile.ZipFile(output.with_suffix('.zip')) as z:
                 self.assertIsNone(z.testzip())
                 self.assertIn('_CollectionStatus.txt', z.namelist())
+                manifest = json.loads(z.read('_CollectionManifest.json').decode('utf8'))
+                self.assertEqual(manifest['mode'], 'default')
+                self.assertEqual(next(x for x in manifest['collectors'] if x['name'] == 'OS Version')['status'], 'OK')
             self.assertEqual(ui.messages[-1][1][0], 'Collection complete')
 
     def test_cancel_deletes_only_current_run(self):
@@ -293,6 +296,73 @@ class WorkerTests(unittest.TestCase):
         finally:
             timer.cancel()
         self.assertLess(time.monotonic() - start, 10)
+
+
+    def test_manifest_records_modes_failures_and_inventory(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as root:
+            folder = Path(root)
+            (folder / '_OSVersion.txt').write_text('sample', encoding='utf8')
+            dowsing.write_collection_manifest(folder, 'default', '2026-12-11T12:00:00+08:00',
+                {'OS Version': 'OK', 'PnP Devices Info': 'TIMEOUT'}, {'PnP Devices Info': 'timeout'})
+            doc = json.loads((folder / '_CollectionManifest.json').read_text(encoding='utf8'))
+            rows = {entry['name']: entry for entry in doc['collectors']}
+            self.assertEqual(doc['mode'], 'default')
+            self.assertEqual(rows['OS Version']['status'], 'OK')
+            self.assertEqual(rows['PnP Devices Info']['status'], 'TIMEOUT')
+            self.assertEqual(rows['PnP Devices Info']['detail'], 'timeout')
+            self.assertEqual(rows['Event Logs']['status'], 'NOT_COLLECTED')
+            self.assertFalse(rows['Event Logs']['selected'])
+            self.assertIn('_OSVersion.txt', [entry['path'] for entry in doc['files']])
+            self.assertNotIn('_CollectionManifest.json', [entry['path'] for entry in doc['files']])
+
+    def test_manifest_debug_selects_debug_collectors(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as root:
+            folder = Path(root)
+            dowsing.write_collection_manifest(folder, 'debug', 'start', {'Event Logs': 'OK'}, {})
+            doc = json.loads((folder / '_CollectionManifest.json').read_text(encoding='utf8'))
+            rows = {entry['name']: entry for entry in doc['collectors']}
+            self.assertTrue(rows['Event Logs']['selected'])
+            self.assertEqual(rows['Event Logs']['status'], 'OK')
+            self.assertEqual(rows['WER Evidence']['status'], 'NOT_RUN')
+
+
+    def test_installed_updates_preserves_partial_csv_and_stderr(self):
+        import subprocess
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as root:
+            result = subprocess.CompletedProcess(['powershell'], 1, 'HotFixID\nKB123\n', 'Access denied')
+            with patch.object(dowsing, 'cancellable_run', return_value=result):
+                ok, detail = dowsing.collect_installed_updates(Path(root))
+            self.assertFalse(ok)
+            self.assertIn('exit code 1', detail)
+            self.assertIn('Access denied', detail)
+            self.assertIn('may be incomplete', detail)
+            csv_text = (Path(root) / '_InstalledUpdates.csv').read_text(encoding='utf-8-sig')
+            self.assertEqual(csv_text, 'HotFixID\nKB123\n')
+            self.assertNotIn('Access denied', csv_text)
+
+    def test_installed_updates_success_and_missing_stderr(self):
+        import subprocess
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as root:
+            with patch.object(dowsing, 'cancellable_run', return_value=subprocess.CompletedProcess([], 0, 'HotFixID\nKB123\n', '')) as mock_run:
+                self.assertEqual(dowsing.collect_installed_updates(Path(root)), (True, 'OK'))
+                script = mock_run.call_args.args[0][-1]
+                self.assertIn('Win32_QuickFixEngineering', script)
+                self.assertNotIn('Get-HotFix', script)
+                self.assertNotIn('Sort-Object InstalledOn', script)
+            with patch.object(dowsing, 'cancellable_run', return_value=subprocess.CompletedProcess([], 7, '', '')):
+                ok, detail = dowsing.collect_installed_updates(Path(root))
+                self.assertFalse(ok)
+                self.assertIn('exit code 7', detail)
+                self.assertIn('no stderr', detail)
+
+    def test_installed_updates_timeout_and_cancel(self):
+        import subprocess
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as root:
+            with patch.object(dowsing, 'cancellable_run', side_effect=subprocess.TimeoutExpired('powershell', 120)):
+                self.assertEqual(dowsing.collect_installed_updates(Path(root)), (False, 'timeout'))
+            with patch.object(dowsing, 'cancellable_run', side_effect=dowsing.CollectionCancelled()):
+                with self.assertRaises(dowsing.CollectionCancelled):
+                    dowsing.collect_installed_updates(Path(root))
 
 if __name__ == '__main__':
     unittest.main()

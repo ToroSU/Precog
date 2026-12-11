@@ -24,7 +24,7 @@ from typing import Callable, Dict, List, Tuple
 
 
 APP_NAME = "Dowsing"
-APP_VERSION = "v0.5.0-preview"
+APP_VERSION = "v0.6.2-preview"
 MODE_NAME = "Default"
 KEEP_OUTPUT_FOLDER_AFTER_ZIP = False  # False = only keep the .zip file if compression succeeds.
 HIDE_CONSOLE_WHEN_GUI = True  # Hide the legacy console when the Tkinter UI is available.
@@ -1762,14 +1762,34 @@ def collect_precog_events(out_dir: Path) -> Tuple[bool, str]:
 def collect_installed_updates(out_dir: Path) -> Tuple[bool, str]:
     path = out_dir / OUTPUT_FILES["Installed Updates CSV"]
     ps = r"""
-Get-HotFix |
-    Sort-Object InstalledOn |
-    Select HotFixID,Description,InstalledBy,InstalledOn |
+$ErrorActionPreference = 'Stop'
+Get-CimInstance -ClassName Win32_QuickFixEngineering |
+    Select-Object HotFixID,Description,InstalledBy,InstalledOn |
     ConvertTo-Csv -NoTypeInformation
 """
-    ok, content = run_powershell(ps, timeout=120)
-    path.write_text(content or "", encoding="utf-8-sig", errors="replace")
-    return (ok and path.stat().st_size > 0), ("OK" if ok else content)
+    # Keep the CSV separate from diagnostics even if PowerShell partially fails.
+    try:
+        result = cancellable_run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps],
+            capture_output=True, text=True, timeout=120, encoding="utf-8",
+            errors="replace", creationflags=SUBPROCESS_CREATIONFLAGS,
+        )
+        content = result.stdout or ""
+        path.write_text(content, encoding="utf-8-sig", errors="replace")
+        if result.returncode != 0:
+            stderr = (result.stderr or "").strip()
+            detail = f"PowerShell exit code {result.returncode}"
+            detail += f"; stderr: {stderr}" if stderr else "; no stderr was reported"
+            if content.strip():
+                detail += "; output was saved and may be incomplete"
+            return False, detail
+        if not content.strip():
+            return False, "empty output"
+        return True, "OK"
+    except subprocess.TimeoutExpired:
+        return False, "timeout"
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {exc}"
 
 
 def collect_services(out_dir: Path) -> Tuple[bool, str]:
@@ -2330,6 +2350,31 @@ def write_collection_status(
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def write_collection_manifest(out_dir: Path, mode: str, started_at: str, statuses: Dict[str, str], details: Dict[str, str]) -> None:
+    """Describe actual collection outcomes and files before ZIP packaging."""
+    selected = {name for name, _ in build_collectors(mode)}
+    all_names = dict.fromkeys(name for name, _ in build_collectors('debug'))
+    all_names.update(dict.fromkeys(selected))
+    all_names.update(dict.fromkeys(name for name in statuses if name not in {'Collection Status', 'Zip'}))
+    collectors = []
+    for name in all_names:
+        result = statuses.get(name, 'NOT_COLLECTED' if name not in selected else 'NOT_RUN')
+        item = {'name': name, 'selected': name in selected, 'status': result}
+        if name in details and result != 'OK':
+            item['detail'] = details[name]
+        collectors.append(item)
+    files = []
+    for item in sorted(out_dir.rglob('*')):
+        if item.is_file() and item.name != '_CollectionManifest.json':
+            files.append({'path': item.relative_to(out_dir).as_posix(), 'size_bytes': item.stat().st_size})
+    manifest = {'schema': 'Dowsing.CollectionManifest.v1', 'dowsing_version': APP_VERSION,
+                'mode': mode, 'started_local': started_at,
+                'completed_collection_local': datetime.now().astimezone().isoformat(),
+                'collectors': collectors, 'files': files,
+                'files_note': 'Inventory before packaging; this manifest is excluded.'}
+    (out_dir / '_CollectionManifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
+
 def zip_output_folder(out_dir: Path) -> Path:
     zip_path = out_dir.with_suffix('.zip')
     temp_zip = zip_path.with_suffix('.zip.partial')
@@ -2394,6 +2439,8 @@ def create_output_dir(base_dir: Path | None = None) -> Path:
 def run_collection(mode: str, out_dir: Path, ui: CollectionProgressUI) -> None:
     run_lines = [f'[OK] {APP_NAME} {APP_VERSION} started', f'[OK] Mode: {mode}']
     statuses = {'PnP Device Status': 'NOT_COLLECTED'} if mode == 'default' else {}
+    details = {}
+    started_at = datetime.now().astimezone().isoformat()
     run_log_path = out_dir / OUTPUT_FILES['Run Log']
     computer_name = socket.gethostname()
     timestamp_compact = datetime.now().strftime('%Y%m%d_%H%M%S')
@@ -2411,16 +2458,17 @@ def run_collection(mode: str, out_dir: Path, ui: CollectionProgressUI) -> None:
                 ok, detail = False, f'{type(exc).__name__}: {exc}'
             check_cancel()
             statuses[name] = normalize_status(ok, detail)
+            details[name] = str(detail)
             run_lines.append(f'[OK] {name}' if ok else f'[FAIL] {name} ({detail})')
             write_runlog(run_log_path, run_lines)
             ui.post('step', index, name, ok, detail)
         failed_count = sum(value not in {'OK', 'NOT_COLLECTED'} for value in statuses.values())
         check_cancel()
         statuses['Collection Status'] = 'OK'
-        statuses['Zip'] = 'OK'
         run_lines.append('[OK] Collection finished; packaging ZIP')
         write_collection_status(out_dir, computer_name, timestamp_compact, statuses)
         write_runlog(run_log_path, run_lines)
+        write_collection_manifest(out_dir, mode, started_at, statuses, details)
         ui.post('phase', 'Compressing and verifying ZIP...')
         zip_output_folder(out_dir)
         check_cancel()

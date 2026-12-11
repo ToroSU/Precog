@@ -1,7 +1,7 @@
 name: Build Dowsing preview
 on:
   push:
-    branches: [main, dowsing-promote-main, dowsing-event-json]
+    branches: [main, dowsing-promote-main, dowsing-event-json, collection-status-v062]
   workflow_dispatch:
 jobs:
   build:
