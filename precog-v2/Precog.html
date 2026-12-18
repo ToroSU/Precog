@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <script>try{document.documentElement.dataset.theme=localStorage.getItem("precog-theme")||"light"}catch(e){}</script>
-  <title>Precog 2.0</title>
-  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-  <script src="https://cdn.tailwindcss.com"></script>
+  <title>Precog v2.2.0-preview</title>
+  <script src="./assets/vendor/vue.js"></script>
+  <script src="./assets/vendor/jszip.js"></script>
+  <script src="./assets/vendor/tailwind.js"></script>
   <link rel="stylesheet" href="./assets/css/base.css" />
   <link rel="stylesheet" href="./assets/css/components.css" />
   <link rel="stylesheet" href="./assets/css/system-info.css" />
@@ -19,6 +19,7 @@
   <link rel="stylesheet" href="./assets/css/rework.css" />
   <link rel="stylesheet" href="./assets/css/machine-view.css" />
   <link rel="stylesheet" href="./assets/css/workspace.css" />
+  <link rel="stylesheet" href="./assets/css/compare.css" />
 </head>
 <body class="bg-slate-100 text-slate-800">
   <div id="app" class="nx-app">
@@ -28,11 +29,72 @@
     <div v-if="importing" class="import-progress" role="status">讀取檔案中…</div>
     <input id="folderInput" type="file" webkitdirectory directory multiple hidden @change="handleBatchUpload">
     <input id="logInput" type="file" multiple accept=".evtx,.dmp,.mdmp,.html,.json,.txt,.xml,.wer" hidden @change="handleBatchUpload">
-    <input id="zipInput" type="file" accept=".zip,application/zip" hidden @change="handleZipUpload">
-    <header class="nx-header" :class="{'nx-header-loaded':hasData}"><div class="nx-brand"><span class="nx-mark">P</span><div class="nx-brand-name"><strong>Precog</strong><small>v2.1.0</small></div></div><div v-if="hasData" class="nx-identity"><strong>{{systemHeadline.model||systemSummary.ComputerName||'未提供機台識別'}}</strong><span>{{systemHeadline.sku||studio.scopeLabel.value}} · {{loadedSourceName}}</span></div><div class="nx-header-actions"><button class="nx-button" @click="toggleTheme">{{darkTheme?'☀ 淺色':'☾ 深色'}}</button></div></header>
-    <section v-if="!hasData" class="nx-welcome rework-welcome"><div class="rework-welcome-inner"><div class="rework-eyebrow">SYSTEM SNAPSHOT · DIAGNOSTICS</div><div class="nx-drop-zone rework-drop"><div class="rework-drop-icon" aria-hidden="true">↧</div><h2>Drop files here or…</h2><div class="nx-welcome-actions"><button class="nx-primary" @click="openZipPicker">選擇 ZIP</button><button class="nx-button" @click="openLogPicker">選擇 Log</button></div></div><p class="rework-hint"></p></div></section>
+    <input id="zipInput" multiple type="file" accept=".zip,application/zip" hidden @change="handleZipUpload">
+    <header class="nx-header" :class="{'nx-header-loaded':hasData}"><div class="nx-brand"><span class="nx-mark">P</span><div class="nx-brand-name"><strong>Precog</strong><small>v2.2.0-preview</small></div></div><div v-if="hasData && !ab.visible" class="nx-identity"><strong>{{systemHeadline.model||systemSummary.ComputerName||'未提供機台識別'}}</strong><span>{{systemHeadline.sku||studio.scopeLabel.value}} · {{loadedSourceName}}</span></div><div class="nx-header-actions"><button v-if="ab.visible" :disabled="ab.busy" class="nx-button" @click="ab.visible=false">{{hasData?'返回工作區':'返回首頁'}}</button><button class="nx-button" @click="toggleTheme">{{darkTheme?'☀ 淺色':'☾ 深色'}}</button></div></header>
+    <section v-if="ab.visible" class="ab-scroll" aria-label="Snapshot Compare">
+      <div class="ab-shell">
+        <div class="ab-top">
+          <div><h1>Snapshot Compare</h1><p>A 為基準，B 為本次快照。可一次拖入兩份 Dowsing ZIP。</p></div>
+          <div class="ab-actions"><button :disabled="ab.busy" @click="ab.reset">清空</button><button class="ab-primary" :disabled="!ab.ready || ab.busy" @click="ab.exportReport">匯出完整 Excel</button></div>
+        </div>
+        <div class="ab-sources">
+          <template v-for="(slot,i) in ab.slots" :key="i">
+            <button v-if="i===1" class="ab-swap" :disabled="ab.busy" @click="ab.swap" title="交換 A 與 B" aria-label="交換 A 與 B">⇄</button>
+            <article class="ab-source" @drop.stop.prevent="ab.drop($event,i)" @dragover.stop.prevent @dragenter.stop.prevent>
+              <div class="ab-bar"><strong><span class="ab-index">{{i?'B':'A'}}</span>{{i?'本次快照':'基準快照'}}</strong>
+                <div class="ab-actions"><button v-if="slot" :disabled="ab.busy" @click="ab.inspect(i)">Machine View</button>
+                <button :disabled="ab.busy" @click="$event.currentTarget.nextElementSibling.click()">{{slot?'更換':'選擇 ZIP'}}</button>
+                <input type="file" accept=".zip" hidden @change="ab.load($event.target.files,i);$event.target.value=''"></div>
+              </div>
+              <template v-if="slot"><div class="ab-file">{{slot.data.name}}</div>
+              <p>{{slot.data.sys.Model || '機型未知'}} · {{slot.data.sys.ComputerName || '機台未知'}} · {{slot.data.stamp || '無時間資訊'}}</p>
+              <div class="ab-meta"><span>Build {{slot.data.build||'—'}}</span><span>BIOS {{slot.data.sys.BIOSVersion||'—'}}</span><span>{{slot.data.mode}} · {{slot.data.devices.length}} 筆裝置紀錄</span></div></template>
+              <div class="ab-empty" v-else>拖入{{i?'本次':'基準'}} ZIP</div>
+            </article>
+          </template>
+        </div>
+        <div v-if="ab.busy" role="status" class="ab-note">正在讀取快照…</div>
+        <div v-if="ab.error" role="alert" class="ab-note">{{ab.error}}</div>
+        <div class="ab-bar ab-modes">
+          <div class="ab-actions"><button :aria-pressed="!ab.manual" @click="ab.switchMode('')">自動{{ab.ready?' · '+ab.labels[ab.suggested]:''}}</button>
+          <button v-for="(name,k) in ab.labels" :key="k" :aria-pressed="ab.manual===k" @click="ab.switchMode(k)">{{name}}</button></div>
+          <input v-if="ab.ready" v-model.trim="ab.search" type="search" aria-label="搜尋差異" placeholder="搜尋裝置、INF、版本">
+        </div>
+        <p class="ab-help">{{ab.mode==='machine'?'不同機台 · 優先比對相同硬體，未配對的裝置分開列出。':ab.mode==='stress'?'同一機台與 Image · 優先檢查裝置離線、新增 YB 及驅動變動。':'不同 Image · 優先檢查新增異常、裝置缺少與降版，其他更新依類別收合。'}}</p>
+        <details class="ab-rules"><summary>預期更新 · {{ab.project}}（{{ab.rules.length}}）</summary>
+          <div class="ab-actions"><input :value="ab.project" maxlength="64" @change="ab.project=$event.target.value;ab.loadRules()" aria-label="專案名稱" placeholder="Project"><span>輸入專案名稱後按 Enter 切換。規則套用至相同驅動與相同升版區間。</span></div>
+          <p v-if="!ab.persist">瀏覽器未提供本機儲存，規則僅在本次使用期間有效。</p>
+          <div v-for="r in ab.rules" :key="r" class="ab-bar"><span>{{ab.describe(r)}}</span><button @click="ab.toggle(r)">移除</button></div>
+        </details>
+        <template v-if="ab.ready">
+          <details class="ab-note" v-if="ab.result.notes.length" open><summary>資料限制 · {{ab.result.notes.length}}</summary>
+            <div v-for="(line,i) in ab.result.notes" :key="i">{{line}}</div>
+          </details>
+          <div class="ab-bar ab-count" aria-live="polite"><h2>優先檢查 <b>{{ab.important}}</b> 組</h2><p>共 {{ab.result.entries.length}} 組紀錄 · 不含未變動的正常項目</p></div>
+          <div v-if="!ab.view.length" class="ab-empty">{{ab.search?'查無符合的差異。':'可比較的項目沒有差異。'}}</div>
+          <div class="ab-groups" :key="ab.serial">
+            <details v-for="group in ab.view" :key="group.k" class="ab-box" :data-level="group.k" :open="!!ab.search||['critical','attention'].includes(group.k)">
+              <summary><span class="ab-dot"></span><strong>{{group.title}}</strong><span class="ab-num">{{group.count}}</span></summary>
+              <details v-for="row in group.rows" :key="row.id" class="ab-row">
+                <summary><span class="ab-tag">{{row.tag}}</span><strong>{{row.title}}</strong>
+                <span class="ab-delta">{{row.summary[1]||'—'}} → {{row.summary[2]||'—'}}</span></summary>
+                <div class="ab-detail">
+                  <div class="ab-grid ab-head"><span>欄位</span><span>A · 基準</span><span>B · 本次</span></div>
+                  <div class="ab-grid" v-for="(r,j) in row.rows" :key="j"><span>{{r[0]}}</span><span>{{r[1]||'—'}}</span><span :class="{'ab-chg':r[1]!==r[2]}">{{r[2]||'—'}}</span></div>
+                  <div class="ab-bar"><p>{{row.how}}</p><div class="ab-actions"><button v-if="row.aid" :disabled="ab.busy" @click="ab.inspect(0,row.aid)">查看 A 裝置</button><button v-if="row.bid" :disabled="ab.busy" @click="ab.inspect(1,row.bid)">查看 B 裝置</button>
+                  <button v-if="row.rule" @click="ab.toggle(row.rule)">{{row.category==='expected'?'取消預期':'設為預期更新'}}</button></div></div>
+                  <details v-if="row.raw" class="ab-evidence"><summary>查看來源欄位</summary><div class="ab-pair"><pre v-for="(raw,j) in row.raw" :key="j">{{j?'B':'A'}}{{'\n'}}{{ab.raw(raw)||'無對應紀錄'}}</pre></div><pre v-if="row.children?.length">下游裝置{{'\n'}}{{ab.raw(row.children)}}</pre></details>
+                </div>
+              </details>
+              <button v-if="group.count>group.rows.length" class="ab-more" @click="ab.more(group.k)">顯示更多（剩餘 {{group.count-group.rows.length}}）</button>
+            </details>
+          </div>
+        </template>
+      </div>
+    </section>
+    <section v-else-if="!hasData" class="nx-welcome rework-welcome"><div class="rework-welcome-inner"><div class="rework-eyebrow">SYSTEM SNAPSHOT · DIAGNOSTICS</div><div class="nx-drop-zone rework-drop"><div class="rework-drop-icon" aria-hidden="true">↧</div><h2>Drop files here or…</h2><div class="nx-welcome-actions"><button class="nx-primary" @click="openZipPicker">選擇 ZIP</button><button class="nx-button" @click="openLogPicker">選擇 Log</button><button class="nx-button" @click="ab.open()">⇄　Compare</button></div></div><p class="rework-hint"></p></div></section>
     <template v-else>
-      <div class="nx-layout"><aside class="nx-sidebar"><div class="nx-mode-switch" aria-label="工作區"><button :class="{active:!studio.isDebug.value}" @click="studio.switchMode(false)">▦　Machine View</button><button :class="{active:studio.isDebug.value}" @click="studio.switchMode(true)">◉　Debug</button></div><hr class="nx-mode-divider"><nav v-if="!studio.isDebug.value" class="nx-nav"><button v-for="item in studio.machineTabs" :class="{active:selectedPanel===item.id}" @click="selectedPanel=item.id; if(item.id==='overview') selectedOem=null">{{item.label}}</button></nav><nav v-else class="nx-nav"><button :class="{active:selectedPanel==='investigate'}" @click="selectedPanel='investigate'">Findings</button><button :class="{active:selectedPanel==='debug'}" @click="selectedPanel='debug'">Evidence</button></nav><div class="nx-sidebar-bottom"><details class="nx-more"><summary title="更多功能" aria-label="更多功能">•••</summary><div><button class="nx-button" @click="studio.openSources">來源與收集結果</button><button class="nx-button" @click="selectedPanel='collection'; $event.currentTarget.closest('details').open=false">Collection Status</button><button class="nx-button" :disabled="importing||localDump.busy.value" @click="localDump.exportZip">儲存案件 ZIP</button></div></details><button class="nx-reload" :disabled="importing||localDump.busy.value" @click="resetTool">Reload</button></div></aside><main class="nx-main">
+      <div class="nx-layout"><aside class="nx-sidebar"><div class="nx-mode-switch ab-switch" aria-label="工作區"><button :class="{active:!studio.isDebug.value}" @click="studio.switchMode(false)">▦　Machine View</button><button :class="{active:studio.isDebug.value}" @click="studio.switchMode(true)">◉　Debug</button><button :disabled="importing||localDump.busy.value" @click="ab.open()">⇄　Compare</button></div><hr class="nx-mode-divider"><nav v-if="!studio.isDebug.value" class="nx-nav"><button v-for="item in studio.machineTabs" :class="{active:selectedPanel===item.id}" @click="selectedPanel=item.id; if(item.id==='overview') selectedOem=null">{{item.label}}</button></nav><nav v-else class="nx-nav"><button :class="{active:selectedPanel==='investigate'}" @click="selectedPanel='investigate'">Findings</button><button :class="{active:selectedPanel==='debug'}" @click="selectedPanel='debug'">Evidence</button></nav><div class="nx-sidebar-bottom"><details class="nx-more"><summary title="更多功能" aria-label="更多功能">•••</summary><div><button class="nx-button" @click="studio.openSources">來源與收集結果</button><button class="nx-button" @click="selectedPanel='collection'; $event.currentTarget.closest('details').open=false">Collection Status</button><button class="nx-button" :disabled="importing||localDump.busy.value" @click="localDump.exportZip">儲存案件 ZIP</button></div></details><button class="nx-reload" :disabled="importing||localDump.busy.value" @click="resetTool">Reload</button></div></aside><main class="nx-main">
       <section v-if="selectedPanel==='machineHome'" class="nx-home nx-scroll space-y-4"><section id="system-section-snapshot" class="pc-section-shell scroll-mt-4">
             <div class="pc-section-heading mv-card-header"><div><h2>System Snapshot</h2></div><div class="nx-capture"><span>收集時間</span><strong>{{systemInfoGeneratedTime==='N/A'?'未提供':systemInfoGeneratedTime}}</strong></div></div>
             <div class="pc-section-body"><div class="snapshot-table">
@@ -58,14 +120,15 @@
             </div>
             <div id="system-section-devices" class="pc-section-shell scroll-mt-4">
               <div class="pc-section-heading mv-card-header mv-attention-header"><div><h2>Attention</h2></div><div class="mv-attention-main" role="tablist" aria-label="Attention categories"><button role="tab" @click="attentionTab='Device'" :class="{active:attentionTab==='Device'}" :aria-selected="attentionTab==='Device'">Device ({{fullDeviceList.length || problemDevicesCombined.length || ghostDevices.length ? problemDevicesCombined.length : '—'}})</button><button role="tab" @click="attentionTab='BugCheck'" :class="{active:attentionTab==='BugCheck'}" :aria-selected="attentionTab==='BugCheck'">BugCheck ({{bugCheckDataAvailable ? triage.bugchecks.value.length : 'n/a'}})</button><button role="tab" @click="attentionTab='Abnormal'" :class="{active:attentionTab==='Abnormal'}" :aria-selected="attentionTab==='Abnormal'">Abnormal ({{debug.isLoaded('events') ? debug.events.value.filter(e=>['1','2'].includes(String(e.level))).length : 'n/a'}})</button></div></div>
-              <div class="pc-section-body"><template v-if="attentionTab==='Device'"><div class="mv-attention-sub"><button @click="selectedProblemTab='problem'" :class="{active:selectedProblemTab==='problem'}">Problem ({{problemDevicesCombined.length}})</button><button @click="selectedProblemTab='ghost'" :class="{active:selectedProblemTab==='ghost'}">Ghost ({{ghostDevices.length}})</button></div><p v-if="!fullDeviceList.length && !problemDevicesCombined.length && !ghostDevices.length" class="rework-empty">未載入可辨識的裝置資料。</p><template v-else><div v-if="selectedProblemTab==='problem'">
+              <div class="pc-section-body"><template v-if="attentionTab==='Device'"><div class="mv-attention-sub"><button @click="selectedProblemTab='problem'" :class="{active:selectedProblemTab==='problem'}">Problem ({{ problemDevicesCombined.length || (problemWarning ? '—' : 0) }})</button><button @click="selectedProblemTab='ghost'" :class="{active:selectedProblemTab==='ghost'}">Ghost ({{ ghostDevices.length || (problemWarning ? '—' : 0) }})</button></div><p v-if="!fullDeviceList.length && !problemDevicesCombined.length && !ghostDevices.length" class="rework-empty">未載入可辨識的裝置資料。</p><template v-else><div v-if="selectedProblemTab==='problem'">
                 <div v-if="problemDevicesCombined.length" class="space-y-2 max-h-[220px] overflow-y-auto custom-scrollbar pr-1">
                   <div v-for="(pd,idx) in problemDevicesCombined.slice(0,5)" :key="idx" class="rounded-xl border border-red-200 bg-red-50 p-3">
                     <div class="font-black text-sm">{{ pd.name || pd.description || pd.FriendlyName || 'Unknown Device' }}</div>
                     <div class="text-xs text-slate-600 mt-1 break-all">{{ pd.pnpId || pd.instanceId || pd.InstanceId || 'N/A' }}</div>
                   </div>
                 </div>
-                <div v-else class="rounded-2xl border border-emerald-200 bg-emerald-50 p-5 text-emerald-700 font-bold">未偵測到 Problem Device。</div>
+                <div v-else-if="problemWarning" class="rounded-xl border border-amber-200 p-4 text-amber-800">{{ problemWarning }}</div>
+                  <div v-else class="rounded-2xl border border-emerald-200 bg-emerald-50 p-5 text-emerald-700 font-bold">未偵測到 Problem Device。</div>
               </div>
               <div v-else>
                 <div v-if="ghostDevices.length" class="space-y-2 max-h-[220px] overflow-y-auto custom-scrollbar pr-1">
@@ -74,7 +137,8 @@
                     <div class="text-xs text-slate-600 mt-1 break-all">{{ gd.InstanceId || gd.pnpId || gd.instanceId || 'N/A' }}</div>
                   </div>
                 </div>
-                <div v-else class="rounded-2xl border border-slate-200 bg-slate-50 p-5 text-slate-600 font-bold">未偵測到 Ghost Device。</div>
+                <div v-else-if="problemWarning" class="rounded-xl border border-amber-200 p-4 text-amber-800">{{ problemWarning }}</div>
+                  <div v-else class="rounded-2xl border border-slate-200 bg-slate-50 p-5 text-slate-600 font-bold">未偵測到 Ghost Device。</div>
               </div>
               <button @click="selectedPanel='deviceManager'" class="mt-4 text-xs font-bold text-blue-600 hover:underline">View All Devices →</button></template></template><template v-else-if="attentionTab==='BugCheck'"><p v-if="!bugCheckDataAvailable" class="rework-empty">未載入可解析的 System 事件資料。</p><template v-else><p class="rework-empty">已載入事件中有 {{triage.bugchecks.value.length}} 筆 BugCheck 紀錄。</p><button v-if="triage.bugchecks.value.length" class="rework-link" @click="triage.scope.value='BSOD';triage.tab.value='events';selectedPanel='debug'">查看相關事件 →</button></template></template><template v-else><p v-if="!debug.isLoaded('events')" class="rework-empty">未載入可解析的事件資料。</p><template v-else><p class="rework-empty">已載入事件中有 {{debug.events.value.filter(e=>['1','2'].includes(String(e.level))).length}} 筆 Critical／Error 事件。</p><button class="rework-link" @click="triage.tab.value='events';selectedPanel='debug'">查看事件 →</button></template></template>
               </div>
@@ -259,7 +323,8 @@
                   <div class="text-[10px] text-slate-400 mt-1 font-mono break-all">{{ getParentConnection(selectedDevice.instanceId).instanceId }}</div>
                 </div>
                 <div class="pc-property-card"><div class="label">Status</div><div :class="['value', selectedDevice.isProblem ? 'text-red-700' : selectedDevice.isGhost ? 'text-amber-700' : 'text-emerald-700']">{{ selectedDevice.isGhost ? 'GHOST / CM_PROB_PHANTOM' : (selectedDevice.problem || selectedDevice.status || 'OK') }}</div></div>
-                <div class="pc-property-card"><div class="label">Active / Best Driver</div><div class="value break-all">{{ selectedDevice.activeDriver || 'N/A' }}</div></div>
+                <div class="pc-property-card"><div class="label">{{selectedDevice.isGhost?'Last Installed INF':'Installed INF'}}</div><div class="value break-all">{{ selectedDevice.activeDriver || (selectedDevice.bindingConflict?'待確認':'未確認') }}</div><div v-if="selectedDevice.bindingReason" class="text-xs break-all">{{selectedDevice.bindingReason}}</div></div>
+                <div class="pc-property-card"><div class="label">Best Ranked INF</div><div class="value break-all">{{selectedDevice.bestDriver || 'N/A'}}</div></div>
                 <div class="pc-property-card"><div class="label">Signer</div><div class="value break-all">{{ selectedDevice.signer || 'N/A' }}</div></div>
                 <div class="pc-property-card"><div class="label">Version</div><div class="value"><copy-value :value="selectedDevice.version || 'N/A'"></copy-value></div></div>
                 <div class="pc-property-card"><div class="label">Driver Status</div><div class="value break-all">{{ selectedDevice.activeDriverStatus || 'N/A' }}</div></div>
@@ -286,7 +351,7 @@
               <div class="pc-section-shell">
                 <div class="pc-section-heading compact"><h3>Matching Drivers</h3></div><div class="pc-section-body">
                 <div v-if="selectedDevice.matchingDrivers && selectedDevice.matchingDrivers.length" class="space-y-2">
-                  <div v-for="m in selectedDevice.matchingDrivers" :key="m.name + m.status" class="rounded-xl border p-3 text-xs">
+                  <div v-for="(m,idx) in selectedDevice.matchingDrivers" :key="idx" class="rounded-xl border p-3 text-xs">
                     <div class="font-black">{{ m.name }}</div>
                     <div class="mt-1 text-slate-500">{{ m.status || 'N/A' }} | {{ m.date || '' }} {{ m.ver || '' }} | {{ m.signer || 'N/A' }}</div>
                   </div>
@@ -308,12 +373,12 @@
                   </div>
                   <div class="rounded-2xl border border-red-200 bg-red-50 p-4">
                     <div class="text-[10px] uppercase tracking-widest font-black text-red-500">Problem Devices</div>
-                    <div class="text-xl font-black text-red-700 mt-2">{{ problemDevicesCombined.length }}</div>
-                    <div class="text-xs text-red-600 mt-1">Require investigation</div>
+                    <div class="text-xl font-black text-red-700 mt-2">{{ problemDevicesCombined.length || (problemWarning ? '—' : 0) }}</div>
+                    <div class="text-xs text-red-600 mt-1">{{problemWarning || 'Require investigation'}}</div>
                   </div>
                   <div class="rounded-2xl border border-amber-200 bg-amber-50 p-4">
                     <div class="text-[10px] uppercase tracking-widest font-black text-amber-600">Ghost Devices</div>
-                    <div class="text-xl font-black text-amber-700 mt-2">{{ ghostDevices.length }}</div>
+                    <div class="text-xl font-black text-amber-700 mt-2">{{ ghostDevices.length || (problemWarning ? '—' : 0) }}</div>
                     <div class="text-xs text-amber-600 mt-1">CM_PROB_PHANTOM</div>
                   </div>
                   <div class="rounded-2xl border border-slate-200 bg-white p-4">
@@ -328,8 +393,8 @@
                 <div class="pc-section-heading flex flex-col md:flex-row md:items-center md:justify-between gap-3">
                   <div><h2>Devices Requiring Attention</h2></div>
                   <div class="flex flex-wrap gap-2">
-                    <button @click="selectedProblemTab='problem'" :class="['px-3 py-2 rounded-xl border text-xs font-bold', selectedProblemTab==='problem' ? 'bg-red-600 text-white border-red-600' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50']">Problem ({{ problemDevicesCombined.length }})</button>
-                    <button @click="selectedProblemTab='ghost'" :class="['px-3 py-2 rounded-xl border text-xs font-bold', selectedProblemTab==='ghost' ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50']">Ghost ({{ ghostDevices.length }})</button>
+                    <button @click="selectedProblemTab='problem'" :class="['px-3 py-2 rounded-xl border text-xs font-bold', selectedProblemTab==='problem' ? 'bg-red-600 text-white border-red-600' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50']">Problem ({{ problemDevicesCombined.length || (problemWarning ? '—' : 0) }})</button>
+                    <button @click="selectedProblemTab='ghost'" :class="['px-3 py-2 rounded-xl border text-xs font-bold', selectedProblemTab==='ghost' ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50']">Ghost ({{ ghostDevices.length || (problemWarning ? '—' : 0) }})</button>
                     <button @click="selectedProblemTab='disabled'" :class="['px-3 py-2 rounded-xl border text-xs font-bold', selectedProblemTab==='disabled' ? 'bg-slate-600 text-white border-slate-500' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50']">Disabled ({{ disabledDevices.length }})</button>
                   </div>
                 </div>
@@ -343,6 +408,7 @@
                       <button @click="openProblemDevice(pd)" class="mt-3 text-xs font-black text-blue-700 hover:underline">Open Device →</button>
                     </div>
                   </div>
+                  <div v-else-if="problemWarning" class="rounded-xl border border-amber-200 p-4 text-amber-800">{{ problemWarning }}</div>
                   <div v-else class="mt-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-5 text-emerald-700 font-bold">未偵測到 Problem Device。</div>
                 </div>
 
@@ -355,6 +421,7 @@
                       <button @click="openProblemDevice(gd)" class="mt-3 text-xs font-black text-blue-700 hover:underline">Open Device →</button>
                     </div>
                   </div>
+                  <div v-else-if="problemWarning" class="rounded-xl border border-amber-200 p-4 text-amber-800">{{ problemWarning }}</div>
                   <div v-else class="mt-3 rounded-2xl border border-slate-200 bg-slate-50 p-5 text-slate-600 font-bold">未偵測到 Ghost Device。</div>
                 </div>
 
@@ -591,9 +658,11 @@
           <div v-if="collectionManifestError" class="cs-warning">{{collectionManifestError}}；顯示文字紀錄。</div>
           <div class="cs-content">
             <div v-if="collectionRows.length" class="cs-stats"><span>成功 <b>{{collectionCounts.ok}}</b></span><span>異常 <b>{{collectionCounts.issues}}</b></span><span>未收集 <b>{{collectionCounts.skipped}}</b></span></div>
-            <div v-if="collectionFiles" class="cs-inventory"><span>檔案清單 {{collectionFiles.total - collectionFiles.missing.length}} / {{collectionFiles.total}}</span><span>依清單核對檔案名稱</span></div>
+            <div v-if="collectionFiles" class="cs-inventory"><span>檔名與大小相符 {{collectionFiles.total - collectionFiles.missing.length - collectionFiles.changed.length - collectionFiles.unknown.length - collectionFiles.ambiguous.length}} / {{collectionFiles.total}}</span><span>未檢查檔案內容</span></div>
+            <template v-if="collectionFiles"><template v-for="group in [{label:'大小不符',items:collectionFiles.changed},{label:'路徑重複',items:collectionFiles.ambiguous},{label:'無大小資訊',items:collectionFiles.unknown}]" :key="group.label"><details v-if="group.items.length" class="cs-missing"><summary>{{group.label}} · {{group.items.length}}</summary><div v-for="f in group.items" :key="f">{{f}}</div></details></template></template>
+            <details v-if="debug.errors.value.length" class="cs-missing"><summary>讀取異常 · {{debug.errors.value.length}}</summary><div v-for="(r,i) in debug.errors.value" :key="i">{{r.source}} · {{r.reason}}</div></details>
             <details v-if="collectionFiles?.missing.length" class="cs-missing"><summary>清單中有 {{collectionFiles.missing.length}} 個檔案未找到</summary><div v-for="path in collectionFiles.missing" :key="path">{{path}}</div></details>
-            <div v-if="collectionRows.length" class="cs-items"><details v-for="row in collectionRows" :key="row.name" class="cs-item" :class="{'has-detail':row.detail}"><summary><span>{{row.name}}</span><span class="cs-status" :class="{'is-ok':row.status==='OK','is-error':row.selected && row.status!=='OK','is-muted':!row.selected || row.status==='NOT_COLLECTED'}">{{row.status}}</span></summary><pre v-if="row.detail">{{row.detail}}</pre></details></div>
+            <div v-if="collectionRows.length" class="cs-items"><details v-for="row in collectionRows" :key="row.name" class="cs-item" :class="{'has-detail':row.detail}"><summary><span>{{row.name}}<small v-if="row.count!=null"> · {{row.count}} 筆</small></span><span class="cs-status" :class="{'is-ok':row.status==='OK','is-error':row.selected && row.status!=='OK','is-muted':!row.selected || row.status==='NOT_COLLECTED'}">{{row.status}}</span></summary><pre v-if="row.detail">{{row.detail}}</pre></details></div>
             <div v-else class="cs-empty">未載入收集狀態</div>
           </div>
         </section>
@@ -650,7 +719,7 @@
         <div class="xl:col-span-4 bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden min-h-0 flex flex-col">
           <div class="p-3 border-b bg-slate-50 space-y-2 shrink-0">
             <div class="nx-driver-heading">
-              <h2 class="text-sm font-black text-slate-900">Driver Store</h2><button class="nx-button" aria-label="Export Drivers Excel" :disabled="!finalFilteredDrivers.length" @click="exportDrivers">⇩ Excel</button>
+              <h2 class="text-sm font-black text-slate-900">Driver Store</h2><select aria-label="Driver source" v-model="driverScope" @change="filterProvider='All';filterStatus='All';selectedOem=null;selectedPanel='overview'" class="nx-button text-xs"><option value="OEM">OEM</option><option value="Inbox" :disabled="!windowsDrivers.length">Inbox</option><option value="All">All</option></select><button class="nx-button" aria-label="Export Drivers Excel" :disabled="!finalFilteredDrivers.length" @click="exportDrivers">⇩ Excel</button>
               
             </div>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
@@ -672,7 +741,7 @@
             <span>{{ loadedFileNames.length }} files loaded</span>
           </div>
           <div class="flex-1 overflow-y-auto custom-scrollbar divide-y divide-slate-100 min-h-0">
-            <div v-for="d in finalFilteredDrivers" :key="d.publishedName" @click="selectedOem=d; selectedPanel='driver'" :class="['pc-driver-row p-4 cursor-pointer border-l-4 transition', {'is-selected':selectedOem && selectedOem.publishedName===d.publishedName}, selectedOem && selectedOem.publishedName===d.publishedName ? 'bg-blue-50 border-l-blue-600' : 'border-l-transparent hover:bg-slate-50']">
+            <div v-for="d in finalFilteredDrivers" :key="d.key" @click="selectedOem=d; selectedPanel='driver'" :class="['pc-driver-row p-4 cursor-pointer border-l-4 transition', {'is-selected':selectedOem && selectedOem.key===d.key}, selectedOem && selectedOem.key===d.key ? 'bg-blue-50 border-l-blue-600' : 'border-l-transparent hover:bg-slate-50']">
               <div class="flex items-start justify-between gap-3">
                 <div class="min-w-0">
                   <div class="font-black text-slate-900 truncate text-sm">{{ d.publishedName }}</div>
@@ -681,7 +750,7 @@
                 </div>
                 <div class="flex flex-col gap-1 items-end shrink-0">
                   <span :class="badgeClass(statusLabel(d))" class="pc-badge px-2 py-1 text-[10px] font-black whitespace-nowrap">{{ statusLabel(d) }}</span>
-                  <span v-if="isNonWhql(d)" class="pc-badge px-2 py-1 text-[10px] font-black bg-yellow-100 text-yellow-700 whitespace-nowrap">NON-WHQL</span>
+                  <span v-if="d.inbox" class="text-[11px] text-slate-500">Inbox</span>
                   <span v-if="checkOemStatus(d).isProblem" class="pc-badge px-2 py-1 text-[10px] font-black bg-red-100 text-red-700 whitespace-nowrap">DEVICE ERROR</span>
                 </div>
               </div>
@@ -700,7 +769,7 @@
                 <div class="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2">
                   <div class="text-[10px] uppercase tracking-widest font-black text-slate-400">Driver Store Packages</div>
                   <div class="text-xl font-black text-slate-900 mt-2">{{ summaryCards.totalDrivers }}</div>
-                  <div class="text-[11px] text-slate-500 mt-1">OEM INF packages collected</div>
+                  <div class="text-[11px] text-slate-500 mt-1">{{windowsDrivers.length?'OEM + Inbox':'OEM · 未載入 Inbox'}}</div>
                 </div>
                 <div class="rounded-2xl border border-emerald-200 bg-emerald-50 p-4">
                   <div class="text-[10px] uppercase tracking-widest font-black text-emerald-600">Installed Drivers</div>
@@ -709,13 +778,13 @@
                 </div>
                 <div class="rounded-2xl border border-red-200 bg-red-50 p-4">
                   <div class="text-[10px] uppercase tracking-widest font-black text-red-500">Problem Devices</div>
-                  <div class="text-xl font-black text-red-700 mt-2">{{ problemDevicesCombined.length }}</div>
-                  <div class="text-[11px] text-red-700 mt-1">Require investigation</div>
+                  <div class="text-xl font-black text-red-700 mt-2">{{ problemDevicesCombined.length || (problemWarning ? '—' : 0) }}</div>
+                  <div class="text-[11px] text-red-700 mt-1">{{problemWarning || 'Require investigation'}}</div>
                 </div>
                 <div class="rounded-2xl border border-amber-200 bg-amber-50 p-4">
-                  <div class="text-[10px] uppercase tracking-widest font-black text-amber-600">Unsigned / Non-WHQL</div>
-                  <div class="text-xl font-black text-amber-700 mt-2">{{ summaryCards.nonWhql }}</div>
-                  <div class="text-[11px] text-amber-700 mt-1">Signature attention</div>
+                  <div class="text-[10px] uppercase tracking-widest font-black text-amber-600">Inbox Drivers</div>
+                  <div class="text-xl font-black text-amber-700 mt-2">{{ windowsDrivers.length ? summaryCards.inbox : '—' }}</div>
+                  <div class="text-[11px] text-amber-700 mt-1">Windows Driver CSV</div>
                 </div>
               </div>
             </section>
@@ -735,7 +804,7 @@
                   <div class="flex flex-wrap gap-2 items-center justify-end">
                     <span :class="badgeClass(statusLabel(selectedOem))" class="px-3 py-2 rounded-full text-xs font-black">{{ statusLabel(selectedOem) }}</span>
                     <span v-if="checkOemStatus(selectedOem).isProblem" class="px-3 py-2 rounded-full text-xs font-black bg-red-100 text-red-700">SYS ERR</span>
-                    <span v-if="isNonWhql(selectedOem)" class="px-3 py-2 rounded-full text-xs font-black bg-yellow-100 text-yellow-700">NON-WHQL</span>
+                    <span class="text-xs text-slate-300">WHQL · 未確認</span>
                   </div>
                   <button
                     v-if="hasOriginalInfContent(selectedOem)"
@@ -757,12 +826,12 @@
 
               <section class="rounded-2xl border border-slate-200 p-4">
                 <div class="flex items-center justify-between gap-3 mb-3"><div><h3 class="font-black text-slate-900">Matched Devices</h3></div><span class="pc-badge px-3 py-1 bg-slate-100 text-slate-600 text-xs font-black">{{ matchedPnpDevices.length }}</span></div>
-                <div v-if="matchedPnpDevices.length===0" class="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-amber-800 font-semibold text-sm">目前沒有使用此 OEM INF 的裝置。此套件可能僅存在於 Driver Store。</div>
+                <div v-if="matchedPnpDevices.length===0" class="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-amber-800 font-semibold text-sm">未找到與此 INF 相符的裝置紀錄。</div>
                 <div v-else class="space-y-3">
                   <div v-for="(dev,idx) in matchedPnpDevices" :key="idx" class="rounded-2xl border border-slate-200 overflow-hidden">
                     <div class="p-4 bg-slate-50 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
                       <div><div class="font-black text-slate-900 text-sm"><copy-value :value="dev.description || 'Unknown Device'"></copy-value></div><div class="text-[11px] text-slate-500 mt-1 break-all">{{ dev.instanceId }}</div></div>
-                      <div class="flex flex-wrap gap-2 items-center"><span :class="driverStatusClass(dev.specificInfStatus)" class="px-3 py-1 rounded-full text-[11px] font-black">{{ dev.specificInfStatus || 'N/A' }}</span><span v-if="getProblemData(dev.instanceId)" class="px-3 py-1 rounded-full text-[11px] font-black bg-red-100 text-red-700">Problem Device</span><button @click="openDeviceFromDriver(dev)" class="px-3 py-2 rounded-xl bg-slate-900 text-white hover:bg-slate-700 text-xs font-black">Open in Device Manager</button></div>
+                      <div class="flex flex-wrap gap-2 items-center"><span :class="driverStatusClass(dev.specificInfStatus)" class="px-3 py-1 rounded-full text-[11px] font-black">{{ dev.isGhost ? 'Ghost · ' : '' }}{{ dev.specificInfStatus || 'N/A' }}</span><span v-if="getProblemData(dev.instanceId)" class="px-3 py-1 rounded-full text-[11px] font-black bg-red-100 text-red-700">Problem Device</span><button @click="openDeviceFromDriver(dev)" class="px-3 py-2 rounded-xl bg-slate-900 text-white hover:bg-slate-700 text-xs font-black">Open in Device Manager</button></div>
                     </div>
                     <div class="p-4 grid grid-cols-1 md:grid-cols-2 gap-4">
                       <div class="space-y-3 text-sm"><div><div class="card-label">Category</div><div class="font-semibold mt-1">{{ dev.deviceClass || 'N/A' }}</div></div><div><div class="card-label">Release Date</div><div class="font-semibold mt-1"><copy-value :value="dev.specificInfDate || 'N/A'"></copy-value></div></div><div><div class="card-label">Signer</div><div class="font-semibold mt-1 break-all">{{ dev.specificInfSigner || 'N/A' }}</div></div><div v-if="getProblemData(dev.instanceId)" class="rounded-2xl border border-red-200 bg-red-50 p-3"><div class="text-[10px] uppercase tracking-widest text-red-500 font-bold">System Diagnostic</div><div class="mt-1 font-bold text-red-700 text-sm">{{ getProblemData(dev.instanceId).error || getProblemData(dev.instanceId).problem }}</div></div></div>
@@ -783,7 +852,7 @@
     </template>
 
     <dialog id="nx-import" class="nx-dialog" aria-labelledby="nx-import-title" @click="closeSettingsBackdrop($event)"><header><div><span class="nx-eyebrow">IMPORT</span><h2 id="nx-import-title">匯入檔案</h2></div><button class="nx-button" @click="$event.target.closest('dialog').close()">關閉</button></header><div class="nx-dialog-body"><ul class="nx-pending"><li v-for="f in studio.pending.value">{{f.name}}</li></ul><article class="nx-import-option"><h3>補充目前案件</h3><p>保留目前資料；僅支援個別 Log，無法合併 ZIP 或機台快照。</p><label><input type="checkbox" v-model="studio.sameCase.value"> 我確認檔案屬於目前機台／案件</label><button class="nx-primary" :disabled="!studio.sameCase.value||studio.working.value||studio.pending.value.some(f=>/\.zip$/i.test(f.name))" @click="studio.usePending(true)">加入目前案件</button></article><article class="nx-import-option"><h3>另開資料</h3><p>取代目前案件；未儲存的分析結果將遺失。</p><button class="nx-button" :disabled="studio.working.value" @click="studio.usePending(false)">另開並取代資料</button></article></div></dialog>
-    <dialog id="nx-sources" class="nx-dialog nx-sources" aria-labelledby="nx-sources-title" @click="closeSettingsBackdrop($event)"><header><div><span class="nx-eyebrow">EVIDENCE LIBRARY</span><h2 id="nx-sources-title">來源與收集結果</h2></div><button class="nx-button" @click="$event.target.closest('dialog').close()">關閉</button></header><div class="nx-source-tabs"><button :class="{active:studio.sourceTab.value==='files'}" @click="studio.sourceTab.value='files'">來源檔案 {{loadedFileNames.length}}</button><button :class="{active:studio.sourceTab.value==='status'}" @click="studio.sourceTab.value='status'">收集結果</button><button :class="{active:studio.sourceTab.value==='imports'}" @click="studio.sourceTab.value='imports'">補充紀錄 {{debug.importHistory.value.length}}</button></div><div class="nx-dialog-body"><template v-if="studio.sourceTab.value==='files'"><input class="nx-source-search" placeholder="搜尋檔名或路徑" v-model="studio.fileQuery.value"><p class="nx-note">{{loadedSourceName}} · 選擇檔案以下載原始內容</p><button class="nx-text-button" @click="selectedPanel='systemLogs';$event.target.closest('dialog').close()">開啟結構化原始資料檢視 ↗</button><div class="nx-files"><button v-for="f in studio.fileRows.value" @click="localDump.downloadFile(f)"><span>{{f}}</span><small>儲存 ↘</small></button></div><div class="nx-pagination"><button :disabled="studio.filePage.value<=1" @click="studio.filePage.value--">上一頁</button><span>{{studio.filePage.value}} / {{Math.max(1,Math.ceil(studio.files.value.length/70))}}</span><button :disabled="studio.filePage.value*70>=studio.files.value.length" @click="studio.filePage.value++">下一頁</button></div><p role="status">{{localDump.message.value}}</p></template><template v-else-if="studio.sourceTab.value==='status'"><p class="nx-note"></p><div v-for="r in studio.realIssues.value" class="nx-source-row"><strong>{{r.source}}</strong><span>{{r.status}}</span></div><p v-if="!studio.realIssues.value.length" class="nx-note">未讀到 FAIL／ERROR／TIMEOUT／NOT_FOUND 收集狀態。</p><details v-if="debug.selectedProfiles.value.length" v-for="g in debug.gapGroups.value" class="nx-origin"><summary>{{g.name}} · {{g.items.length}}</summary><div v-for="r in g.items" class="nx-source-row"><strong>{{r.source}}</strong><span>{{r.reason}}</span></div></details><div v-if="!debug.selectedProfiles.value.length" v-for="r in debug.errors.value" class="nx-source-row"><strong>{{r.source}}</strong><span>{{r.reason}}</span></div></template><template v-else><div v-for="r in debug.importHistory.value" class="nx-source-row"><strong>{{r.name}}</strong><span>{{r.status}} · {{r.reason}}</span></div><p v-if="!debug.importHistory.value.length" class="nx-note">未補充 Log。</p></template></div></dialog>
+    <dialog id="nx-sources" class="nx-dialog nx-sources" aria-labelledby="nx-sources-title" @click="closeSettingsBackdrop($event)"><header><div><span class="nx-eyebrow">EVIDENCE LIBRARY</span><h2 id="nx-sources-title">來源與收集結果</h2></div><button class="nx-button" @click="$event.target.closest('dialog').close()">關閉</button></header><div class="nx-source-tabs"><button :class="{active:studio.sourceTab.value==='files'}" @click="studio.sourceTab.value='files'">來源檔案 {{loadedFileNames.length}}</button><button :class="{active:studio.sourceTab.value==='status'}" @click="studio.sourceTab.value='status'">收集結果</button><button :class="{active:studio.sourceTab.value==='imports'}" @click="studio.sourceTab.value='imports'">補充紀錄 {{debug.importHistory.value.length}}</button></div><div class="nx-dialog-body"><template v-if="studio.sourceTab.value==='files'"><input class="nx-source-search" placeholder="搜尋檔名或路徑" v-model="studio.fileQuery.value"><p class="nx-note">{{loadedSourceName}} · 選擇檔案以下載原始內容</p><button class="nx-text-button" @click="selectedPanel='systemLogs';$event.target.closest('dialog').close()">開啟結構化原始資料檢視 ↗</button><div class="nx-files"><button v-for="f in studio.fileRows.value" @click="localDump.downloadFile(f)"><span>{{f}}</span><small>儲存 ↘</small></button></div><div class="nx-pagination"><button :disabled="studio.filePage.value<=1" @click="studio.filePage.value--">上一頁</button><span>{{studio.filePage.value}} / {{Math.max(1,Math.ceil(studio.files.value.length/70))}}</span><button :disabled="studio.filePage.value*70>=studio.files.value.length" @click="studio.filePage.value++">下一頁</button></div><p role="status">{{localDump.message.value}}</p></template><template v-else-if="studio.sourceTab.value==='status'"><p class="nx-note"></p><div v-for="r in studio.realIssues.value" class="nx-source-row"><strong>{{r.source}}</strong><span>{{r.status}}</span></div><p v-if="!studio.realIssues.value.length" class="nx-note">未讀到收集異常紀錄。</p><details v-for="g in debug.gapGroups.value" class="nx-origin"><summary>{{g.name}} · {{g.items.length}}</summary><div v-for="r in g.items" class="nx-source-row"><strong>{{r.source}}</strong><span>{{r.reason}}</span></div></details></template><template v-else><div v-for="r in debug.importHistory.value" class="nx-source-row"><strong>{{r.name}}</strong><span>{{r.status}} · {{r.reason}}</span></div><p v-if="!debug.importHistory.value.length" class="nx-note">未補充 Log。</p></template></div></dialog>
     <!-- OEM INF Content Viewer -->
     <div
       v-if="infViewerOpen"
@@ -826,6 +895,7 @@
       </div>
     </div>
   </div>
+  <script src="./assets/js/driver-data.js"></script>
   <script src="./assets/js/utils.js"></script>
   <script src="./assets/js/interpret.js"></script>
   <script src="./assets/js/spr.js"></script>
@@ -835,6 +905,7 @@
   <script src="./assets/js/supplements.js"></script>
   <script src="./assets/js/studio.js"></script>
   <script src="./assets/js/ui-tools.js"></script>
+<script src="./assets/js/compare.js"></script>
 <script src="./assets/js/app.js"></script>
 </body>
 </html>

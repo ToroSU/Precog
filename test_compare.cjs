@@ -1,0 +1,57 @@
+// Usage: node test_compare.cjs Demo
+const fs=require('node:fs/promises'),path=require('node:path'),assert=require('node:assert/strict'),vm=require('node:vm');
+const Zip=require('jszip');
+async function main(){
+ const root=path.join(__dirname,'precog-v2','assets','js');
+ let exported;
+ const ctx={JSZip:Zip,console,Blob:require('node:buffer').Blob,document:{createElement:()=>({click(){}})},
+   URL:{createObjectURL:blob=>{exported=blob;return 'mock'},revokeObjectURL(){}},setTimeout(){}};
+ ctx.window=ctx;vm.createContext(ctx);
+ for(const f of ['driver-data','utils','compare','ui-tools'])vm.runInContext(await fs.readFile(path.join(root,f+'.js'),'utf8'),ctx);
+ const {read,diff,order,suggest,create}=ctx.PrecogCompare;
+ const readFile=async name=>{let f=await fs.readFile(path.join(process.argv[2]||'Demo',name));f.name=name;return f};
+ const fa=await readFile('Demo-A-Before.zip'),fb=await readFile('Demo-B-After.zip');
+ const a=await read(fa),b=await read(fb);
+ const test=diff(a,b), find=(tag,d=test)=>d.entries.filter(e=>e.tag.includes(tag));
+ assert.equal(suggest(a,b),'image');
+ assert.equal(suggest(a,a),'stress');
+ assert.equal(order('1.10.2','1.9.8'),'降版');
+ assert.equal(find('新增 YB').length,1);
+ assert.equal(find('持續 YB').length,1);
+ assert.equal(find('恢復正常').length,1);
+ assert.equal(find('下游')[0].children.length,2);
+ assert.equal(find('下游')[0].category,'attention');
+ assert.equal(find('下游',diff(a,b,'stress'))[0].category,'critical');
+ assert.equal(find('下游',diff(a,b,'machine'))[0].category,'device');
+ assert.equal(find('重新編號').length,1);
+ assert.equal(test.entries.filter(e=>e.category==='inbox').length,54);
+ assert.equal(diff(a,a).entries.filter(e=>e.category!=='existing').length,0);
+ const rule=test.entries.find(e=>e.title==='Demo Wi-Fi').rule;
+ assert.equal(diff(a,b,'image',[rule]).entries.find(e=>e.title==='Demo Wi-Fi').category,'expected');
+ const failed={...b,devices:b.devices.map(x=>x.name==='Demo Wi-Fi'?{...x,fail:true,code:'10',label:'Code 10'}:x)};
+ assert.equal(diff(a,failed,'image',[rule]).entries.find(e=>e.title==='Demo Wi-Fi').category,'critical');
+ const damaged=await Zip.loadAsync(fb);
+ const doc=JSON.parse(await damaged.file('_CollectionManifest.json').async('string'));
+ doc.collectors.find(r=>r.name==='PnP Devices CSV').status='PARTIAL';
+ damaged.file('_CollectionManifest.json',JSON.stringify(doc));
+ const partial=diff(a,await read(await damaged.generateAsync({type:'nodebuffer'})));
+ assert.equal(find('未偵測到',partial).length,0);
+ assert.equal(find('新增 YB',partial).length,0);
+ assert.ok(partial.notes.some(s=>s.includes('PARTIAL')));
+ damaged.remove('_PnpDeviceInfo.csv');
+ assert.equal(find('未偵測到',diff(a,await read(await damaged.generateAsync({type:'nodebuffer'})))).length,0);
+ const main=ctx.PrecogData.resolve({publishedDriverName:'oem1.inf',matchingDrivers:[{name:'oem1.inf',status:'Installed'},{name:'oem2.inf',status:'Best Ranked / Installed / Extension'}]});
+ assert.equal(main.name,'oem1.inf');
+ const ab=create({ref:value=>({value}),computed:fn=>({get value(){return fn()}})},{locked:()=>false});
+ await ab.load([fa,fb]);assert.equal(ab.important.value,2);
+ await ab.exportReport();assert.ok(exported,ab.error.value);
+ const book=await Zip.loadAsync(await exported.arrayBuffer(),{checkCRC32:true});
+ const sheet=await book.file('xl/worksheets/sheet1.xml').async('string');
+ assert.ok(sheet.includes('Code 10')&&sheet.includes('USB LAN')&&sheet.includes('inbox53.inf'));
+ ab.swap();assert.ok(ab.result.value.notes.some(s=>s.includes('早於')));
+ const invalid=Buffer.from('not a ZIP');invalid.name='bad.zip';await ab.load([invalid],1);
+ assert.ok(ab.error.value);assert.equal(ab.slots.value[1].file,fa);
+ console.log('PASS Compare modes, grouped topology, YB, expectations, missing data, extensions, Excel, swap and failed import');
+}
+module.exports=main;
+if(require.main===module)main().catch(e=>{console.error(e);process.exitCode=1});

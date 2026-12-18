@@ -11,8 +11,39 @@
   function isMicrosoftApp(app) { const publisher = appPublisher(app); const name = appDisplayName(app); return /Microsoft/i.test(publisher) || /^Microsoft/i.test(name) || /CN=Microsoft/i.test(publisher); }
   function appVersion(app) { return cleanText(app.DisplayVersion || app.Version || app.version || ''); }
   function parseWindowsVersionReg(text) { const obj = {}; String(text || '').split(/\r?\n/).forEach(line => { const m = line.match(/^\s*(\w+)\s+REG_\w+\s+(.+)$/); if (m) obj[m[1]] = m[2].trim(); }); return obj; }
-  function splitCsvLine(line) { const out=[]; let cur='', inQ=false; for(let i=0;i<line.length;i++){ const ch=line[i]; if(ch==='"' && line[i+1]==='"'){cur+='"';i++;continue;} if(ch==='"'){inQ=!inQ;continue;} if(ch===','&&!inQ){out.push(cur);cur='';continue;} cur+=ch;} out.push(cur); return out.map(s=>s.trim()); }
-  function parseCsv(text) { const rows=[]; const lines=String(text||'').replace(/^\uFEFF/,'').split(/\r?\n/).filter(l=>l.trim()); if(!lines.length)return rows; const headers=splitCsvLine(lines[0]).map(h=>h.trim()); for(let i=1;i<lines.length;i++){ const values=splitCsvLine(lines[i]); const row={}; headers.forEach((h,idx)=>row[h]=values[idx]||''); rows.push(row);} return rows; }
+  function csvRecords(text) {
+    const raw=String(text??'').replace(/^\uFEFF/,'');
+    const rows=[]; let row=[], field='', quoted=false, afterQuote=false;
+    function endField(){row.push(field);field='';afterQuote=false;}
+    function endRow(){endField();if(row.length>1||row[0].trim())rows.push(row);row=[];}
+    for(let i=0;i<raw.length;i++){
+      const ch=raw[i];
+      if(quoted){
+        if(ch==='"'&&raw[i+1]==='"'){field+='"';i++;}
+        else if(ch==='"'){quoted=false;afterQuote=true;}
+        else field+=ch;
+      }else if(ch===',')endField();
+      else if(ch==='\r'||ch==='\n'){endRow();if(ch==='\r'&&raw[i+1]==='\n')i++;}
+      else if(afterQuote&&/\s/.test(ch))continue;
+      else if(afterQuote)throw Error('CSV 引號後有多餘字元，第 '+(rows.length+1)+' 筆');
+      else if(ch==='"'&&field==='')quoted=true;
+      else field+=ch;
+    }
+    if(quoted)throw Error('CSV 引號未關閉');
+    if(row.length||field||afterQuote)endRow();
+    return rows;
+  }
+  function splitCsvLine(line){return csvRecords(line)[0]||[];}
+  function parseCsv(text){
+    const [header,...records]=csvRecords(text);
+    if(!header)return [];
+    const fields=header.map(h=>h.trim());
+    if(new Set(fields).size!==fields.length)throw Error('CSV 欄位名稱重複');
+    return records.map((values,i)=>{
+      if(values.length!==fields.length)throw Error('CSV 欄位數不符，第 '+(i+2)+' 筆');
+      return Object.fromEntries(fields.map((h,j)=>[h,values[j]]));
+    });
+  }
   function normalizeProblem(...vals) { const s=vals.filter(Boolean).join(' '); if(!s||/CM_PROB_NONE/i.test(s))return ''; return s; }
   function isProblemStatus(status, problem, cm) { const s=[status,problem,cm].filter(Boolean).join(' '); return !!s && !/\bOK\b/i.test(status||'') && !/CM_PROB_NONE/i.test(s); }
   function firstMeaningfulLine(text) { return String(text||'').split(/\r?\n/).map(s=>s.trim()).find(Boolean)||'Loaded'; }

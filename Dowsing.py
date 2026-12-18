@@ -1,3 +1,5 @@
+import csv
+import io
 import ctypes
 import getpass
 import threading
@@ -24,7 +26,7 @@ from typing import Callable, Dict, List, Tuple
 
 
 APP_NAME = "Dowsing"
-APP_VERSION = "v0.6.2-preview"
+APP_VERSION = "v0.7.0-preview"
 MODE_NAME = "Default"
 KEEP_OUTPUT_FOLDER_AFTER_ZIP = False  # False = only keep the .zip file if compression succeeds.
 HIDE_CONSOLE_WHEN_GUI = True  # Hide the legacy console when the Tkinter UI is available.
@@ -146,7 +148,7 @@ def select_run_mode() -> str | None:
     selected: dict[str, str | None] = {"mode": None}
 
     root = tk.Tk()
-    root.title("Dowsing")
+    root.title(f"Dowsing {APP_VERSION}")
     root.geometry("520x330")
     root.resizable(False, False)
     root.configure(bg="#f8fafc")
@@ -786,6 +788,55 @@ def collect_pnp_devices(out_dir: Path) -> Tuple[bool, str]:
     )
 
 
+def collect_device_csv(path: Path, script: str, columns: tuple, timeout=180, allow_empty=False) -> Tuple[bool, str]:
+    """Keep stdout data separate from diagnostics, including partial queries."""
+    preamble = "$ErrorActionPreference='Stop'\n[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)\n"
+    try:
+        result = cancellable_run(
+            ["powershell", "-NoProfile", "-Command", preamble + script],
+            capture_output=True, text=True, timeout=timeout, encoding="utf-8",
+            errors="replace", creationflags=SUBPROCESS_CREATIONFLAGS)
+    except subprocess.TimeoutExpired:
+        return False, "timeout"
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {exc}"
+    stdout = (result.stdout or "").lstrip("\ufeff")
+    err = (result.stderr or "").strip()
+    failure = bool(result.returncode or err)
+    reason = f"PowerShell exit code {result.returncode}" + (f"; {err[:1500]}" if err else "")
+    rows = []
+    if stdout.strip():
+        try:
+            reader = csv.reader(io.StringIO(stdout, newline=""), strict=True)
+            header = next(reader, [])
+            if tuple(header) != columns:
+                return False, reason + "; unexpected CSV header"
+            for row in reader:
+                if not row:
+                    continue
+                if len(row) != len(columns):
+                    raise csv.Error("wrong column count")
+                rows.append(row)
+        except csv.Error as exc:
+            failure = True
+            reason += f"; invalid CSV: {exc}"
+    if not rows:
+        if failure:
+            return False, reason
+        if not allow_empty:
+            return False, "empty output"
+    with path.open("w", encoding="utf-8-sig", newline="") as fh:
+        writer = csv.writer(fh, quoting=csv.QUOTE_ALL)
+        writer.writerow(columns)
+        writer.writerows(rows)
+    if failure:
+        return False, f"PARTIAL: {len(rows)} rows saved; {reason}"
+    return True, f"{len(rows)} rows"
+
+
+PNP_COLUMNS = ("Class", "FriendlyName", "InstanceId", "Status", "Problem", "ConfigManagerErrorCode")
+
+
 def collect_pnp_devices_csv(out_dir: Path) -> Tuple[bool, str]:
     path = out_dir / OUTPUT_FILES["PnP Devices CSV"]
     ps_script = r"""
@@ -794,9 +845,7 @@ Get-PnpDevice |
     Select-Object Class,FriendlyName,InstanceId,Status,Problem,ConfigManagerErrorCode |
     ConvertTo-Csv -NoTypeInformation
 """
-    ok, content = run_powershell(ps_script, timeout=180)
-    path.write_text(content or "", encoding="utf-8-sig", errors="replace")
-    return (ok and path.stat().st_size > 0), ("OK" if ok else content)
+    return collect_device_csv(path, ps_script, PNP_COLUMNS)
 
 
 def collect_pnp_problem_devices(out_dir: Path) -> Tuple[bool, str]:
@@ -816,12 +865,7 @@ Get-PnpDevice |
     Select-Object Class,FriendlyName,InstanceId,Status,Problem,ConfigManagerErrorCode |
     ConvertTo-Csv -NoTypeInformation
 """
-    ok, content = run_powershell(ps_script, timeout=180)
-    # Empty output is acceptable when there are no problem devices, so write a header instead.
-    if ok and not content.strip():
-        content = '"Class","FriendlyName","InstanceId","Status","Problem","ConfigManagerErrorCode"\n'
-    path.write_text(content or "", encoding="utf-8-sig", errors="replace")
-    return True if path.exists() and path.stat().st_size > 0 else False, "OK"
+    return collect_device_csv(path, ps_script, PNP_COLUMNS, allow_empty=True)
 
 
 def collect_driver_query(out_dir: Path) -> Tuple[bool, str]:
@@ -844,9 +888,7 @@ Get-WindowsDriver -Online -All |
     Select-Object Driver,OriginalFileName,Inbox,ClassName,ProviderName,Date,Version,BootCritical |
     ConvertTo-Csv -NoTypeInformation
 """
-    ok, content = run_powershell(ps_script, timeout=240)
-    path.write_text(content or "", encoding="utf-8-sig", errors="replace")
-    return (ok and path.stat().st_size > 0), ("OK" if ok else content)
+    return collect_device_csv(path, ps_script, ("Driver", "OriginalFileName", "Inbox", "ClassName", "ProviderName", "Date", "Version", "BootCritical"), timeout=240)
 
 
 def collect_oem_inf_files(out_dir: Path) -> Tuple[bool, str]:
@@ -932,9 +974,7 @@ if (-not $drivers) {
 
 $drivers | ConvertTo-Csv -NoTypeInformation
 """
-    ok, content = run_powershell(ps_script, timeout=240)
-    path.write_text(content or "", encoding="utf-8-sig", errors="replace")
-    return (ok and path.stat().st_size > 0), ("OK" if ok else content)
+    return collect_device_csv(path, ps_script, ("Driver", "OriginalFileName", "CatalogFile", "ClassName", "ProviderName", "Date", "Version"))
 
 
 def collect_system_summary(out_dir: Path) -> Tuple[bool, str]:
@@ -1838,77 +1878,44 @@ def collect_pnp_interfaces(out_dir: Path) -> Tuple[bool, str]:
     return run_command(["pnputil", "/enum-interfaces"], path, timeout=180)
 
 
+PARENT_COLUMNS = ("Class", "FriendlyName", "InstanceId", "ParentInstanceId", "Status",
+                  "Problem", "ConfigManagerErrorCode", "Present", "DriverInfPath",
+                  "DriverVersion", "MatchingDeviceId", "HardwareId", "LocationPath")
+
+
 def collect_pnp_parent_devices(out_dir: Path) -> Tuple[bool, str]:
-    """Collect the parent relationship for every PnP device.
-
-    Default and Debug modes. The resulting CSV is used by Precog's
-    "Devices by Connection" view. Each row keeps the child device identity
-    together with DEVPKEY_Device_Parent so Precog can rebuild the hierarchy.
-
-    Output:
-        _PnpParentDevices.csv
-
-    Columns:
-        Class
-        FriendlyName
-        InstanceId
-        ParentInstanceId
-        Status
-        Problem
-        ConfigManagerErrorCode
-    """
+    """Capture topology and binding fields in both collection modes."""
     path = out_dir / OUTPUT_FILES["PnP Parent Devices CSV"]
     ps_script = r"""
-$rows = foreach ($device in (Get-PnpDevice -ErrorAction SilentlyContinue)) {
-    $parentId = $null
-
-    try {
-        $parentProperty = Get-PnpDeviceProperty `
-            -InstanceId $device.InstanceId `
-            -KeyName 'DEVPKEY_Device_Parent' `
-            -ErrorAction Stop
-
-        if ($null -ne $parentProperty) {
-            $parentId = [string]$parentProperty.Data
-        }
-    }
-    catch {
-        $parentId = $null
-    }
-
+$present = @{}
+Get-PnpDevice -PresentOnly -ErrorAction Stop | ForEach-Object { $present[$_.InstanceId] = $true }
+$keys = @('DEVPKEY_Device_Parent','DEVPKEY_Device_DriverInfPath',
+          'DEVPKEY_Device_DriverVersion','DEVPKEY_Device_MatchingDeviceId',
+          'DEVPKEY_Device_HardwareIds','DEVPKEY_Device_LocationPaths')
+Get-PnpDevice -ErrorAction Stop | Sort-Object Class,FriendlyName,InstanceId | ForEach-Object {
+    $device = $_
+    $props = @{}
+    # Optional properties vary by device. Leave absent values blank.
+    Get-PnpDeviceProperty -InstanceId $device.InstanceId -KeyName $keys -ErrorAction SilentlyContinue |
+        ForEach-Object { if ($_.KeyName) { $props[$_.KeyName] = $_.Data } }
     [PSCustomObject]@{
         Class                  = [string]$device.Class
         FriendlyName           = [string]$device.FriendlyName
         InstanceId             = [string]$device.InstanceId
-        ParentInstanceId       = [string]$parentId
+        ParentInstanceId       = [string]$props['DEVPKEY_Device_Parent']
         Status                 = [string]$device.Status
         Problem                = [string]$device.Problem
         ConfigManagerErrorCode = [string]$device.ConfigManagerErrorCode
+        Present                = $present.ContainsKey($device.InstanceId)
+        DriverInfPath          = [string]$props['DEVPKEY_Device_DriverInfPath']
+        DriverVersion          = [string]$props['DEVPKEY_Device_DriverVersion']
+        MatchingDeviceId       = [string]$props['DEVPKEY_Device_MatchingDeviceId']
+        HardwareId             = [string](@($props['DEVPKEY_Device_HardwareIds'])[0])
+        LocationPath           = [string](@($props['DEVPKEY_Device_LocationPaths'])[0])
     }
-}
-
-$rows |
-    Sort-Object Class,FriendlyName,InstanceId |
-    ConvertTo-Csv -NoTypeInformation
+} | ConvertTo-Csv -NoTypeInformation
 """
-    ok, content = run_powershell(ps_script, timeout=300)
-
-    if ok and not content.strip():
-        content = (
-            '"Class","FriendlyName","InstanceId","ParentInstanceId",'
-            '"Status","Problem","ConfigManagerErrorCode"\n'
-        )
-
-    path.write_text(content or "", encoding="utf-8-sig", errors="replace")
-
-    if not ok:
-        return False, content or "PowerShell collection failed"
-
-    if not path.exists() or path.stat().st_size == 0:
-        return False, "Parent device CSV was not created"
-
-    row_count = max(0, len([line for line in content.splitlines() if line.strip()]) - 1)
-    return True, f"Collected parent relationship for {row_count} PnP devices"
+    return collect_device_csv(path, ps_script, PARENT_COLUMNS, timeout=420)
 
 
 def collect_pnp_device_status(out_dir: Path) -> Tuple[bool, str]:
@@ -2084,7 +2091,10 @@ $result = foreach ($device in (Get-PnpDevice -ErrorAction SilentlyContinue)) {
                 'DEVPKEY_Device_ProblemCode',
                 'DEVPKEY_Device_ProblemStatus',
                 'DEVPKEY_Device_DevNodeStatus',
-                'DEVPKEY_Device_ConfigFlags'
+                'DEVPKEY_Device_ConfigFlags',
+                'DEVPKEY_Device_DriverInfPath',
+                'DEVPKEY_Device_DriverVersion',
+                'DEVPKEY_Device_MatchingDeviceId'
             ) `
             -ErrorAction SilentlyContinue)
     }
@@ -2125,6 +2135,9 @@ $result = foreach ($device in (Get-PnpDevice -ErrorAction SilentlyContinue)) {
         InstanceId = $device.InstanceId
         Status = [string]$device.Status
         Present = ($device.Status -ne 'Unknown')
+        DriverInfPath = (Get-PropertyValue $properties 'DEVPKEY_Device_DriverInfPath' $null)
+        DriverVersion = (Get-PropertyValue $properties 'DEVPKEY_Device_DriverVersion' $null)
+        MatchingDeviceId = (Get-PropertyValue $properties 'DEVPKEY_Device_MatchingDeviceId' $null)
         ProblemCode = $problemCode
         ProblemName = $problemName
         ProblemStatus = ('0x{0:X8}' -f $problemStatusUInt)
@@ -2168,7 +2181,7 @@ class CollectionProgressUI:
     """Tk lives on the main thread; worker messages arrive through a queue."""
     def __init__(self, mode_name: str, total: int, output_dir: Path):
         self.root = tk.Tk()
-        self.root.title('Dowsing - Collection')
+        self.root.title(f'Dowsing {APP_VERSION} - Collection')
         self.root.geometry('720x560')
         self.root.minsize(680, 520)
         self.root.configure(bg='#f8fafc')
@@ -2350,6 +2363,13 @@ def write_collection_status(
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+CSV_OUTPUTS = {k: k for k in ('PnP Devices CSV', 'PnP Problem Devices CSV', 'Windows Driver CSV', 'Catalog Map')}
+CSV_OUTPUTS['Installed Updates'] = 'Installed Updates CSV'
+
+
+CSV_OUTPUTS['Parent Device Collection'] = 'PnP Parent Devices CSV'
+
+
 def write_collection_manifest(out_dir: Path, mode: str, started_at: str, statuses: Dict[str, str], details: Dict[str, str]) -> None:
     """Describe actual collection outcomes and files before ZIP packaging."""
     selected = {name for name, _ in build_collectors(mode)}
@@ -2360,6 +2380,12 @@ def write_collection_manifest(out_dir: Path, mode: str, started_at: str, statuse
     for name in all_names:
         result = statuses.get(name, 'NOT_COLLECTED' if name not in selected else 'NOT_RUN')
         item = {'name': name, 'selected': name in selected, 'status': result}
+        if name in CSV_OUTPUTS and name in selected:
+            item['outputs'] = [OUTPUT_FILES[CSV_OUTPUTS[name]]]
+            if result in ('OK', 'PARTIAL'):
+                count = details.get(name, '').removeprefix('PARTIAL: ').split(' ')[0]
+                if count.isdigit():
+                    item['count'] = int(count)
         if name in details and result != 'OK':
             item['detail'] = details[name]
         collectors.append(item)
@@ -2407,6 +2433,8 @@ def zip_output_folder(out_dir: Path) -> Path:
 def normalize_status(ok: bool, detail: str) -> str:
     if ok:
         return "OK"
+    if detail.startswith("PARTIAL: "):
+        return "PARTIAL"
     if detail == "empty output":
         return "EMPTY"
     if detail == "timeout":
@@ -2494,8 +2522,31 @@ def run_collection(mode: str, out_dir: Path, ui: CollectionProgressUI) -> None:
         ui.post('done', 'Collection failed', f'{type(exc).__name__}: {exc}. Data retained at {out_dir}', time.monotonic() - ui.started)
 
 
+def self_test() -> int:
+    """Smoke-test the bundled GUI, UTF-8 CSV and ZIP without elevation or collection."""
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        root.update_idletasks()
+        root.destroy()
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "Sample"
+            path.mkdir()
+            with (path / "sample.csv").open("w", encoding="utf-8-sig", newline="") as f:
+                csv.writer(f).writerow(["測試", "", "A,B"])
+            archive = zip_output_folder(path)
+            with zipfile.ZipFile(archive) as z:
+                if next(csv.reader(io.StringIO(z.read("sample.csv").decode("utf-8-sig")))) != ["測試", "", "A,B"]:
+                    return 2
+        return 0
+    except Exception:
+        return 1
+
+
 def main() -> int:
     global MODE_NAME
+    if '--self-test' in sys.argv:
+        return self_test()
     hide_console_window()
     mode = get_mode_from_args()
     if mode is None:

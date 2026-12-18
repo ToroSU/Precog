@@ -13,7 +13,7 @@
     if (p === 'microsoft-windows-kernel-pnp' && id === 219) return ['Device', 'PnP 載入警告', '比對 Device Instance ID 與目前裝置狀態；單次開機警告不一定代表持續故障。'];
     return null;
   }
-  window.PrecogDebug = { classify, create(Vue, names, problems, collection) {
+  window.PrecogDebug = { classify, create(Vue, names, problems, collection, mode, inventory) {
     const { ref, computed } = Vue;
     const standalone=ref(false);
     const crashControl = ref('');
@@ -77,9 +77,12 @@
     const gaps = computed(() => {
       const items = errors.value.map(e => ({source:e.source, reason:e.reason}));
       if(standalone.value){for(const [path,d] of eventDocs.value)if(d.truncated||array(d.parse_errors).length)items.push({source:path,reason:'事件解析有截斷或遺漏（最多 5,000 筆／20 MB），請調整來源範圍後重匯。'});return items;}
-      for (const [source,status] of Object.entries(collection?.value || {})) if (['FAIL','TIMEOUT','EMPTY','NOT_FOUND'].includes(String(status).toUpperCase())) items.push({source,reason:'Dowsing 收集狀態：' + status});
-      if (!packageDoc.value) items.push({source:'_PackageManifest.json',reason:'缺少打包清單；可列出 ZIP 內容，但無法確認容量略過紀錄。'});
-      if (!eventDocs.value.length) items.push({source:'PrecogJson/events-*.json',reason:names.value.some(n => /\.evtx$/i.test(n)) ? '有 EVTX、缺少事件 JSON；可用「補充 Log」選取原始 EVTX 轉換。' : '未附事件資料'});
+      for (const [source,status] of Object.entries(collection?.value || {})) if (['FAIL','PARTIAL','TIMEOUT','EMPTY','NOT_FOUND','NOT_RUN','ERROR'].includes(String(status).toUpperCase())) items.push({source,reason:'Dowsing 收集狀態：' + status});
+      if(inventory?.value) {
+        for(const [label,paths] of [['清單缺檔',inventory.value.missing],['大小不符',inventory.value.changed],['路徑重複',inventory.value.ambiguous]])for(const source of paths)items.push({source,reason:label});
+      }
+      if (!packageDoc.value && !inventory?.value && mode?.value==='未知') items.push({source:'_PackageManifest.json',reason:'缺少打包清單；可列出 ZIP 內容，但無法確認容量略過紀錄。'});
+      if (!eventDocs.value.length && !['Basic','Default'].includes(mode?.value)) items.push({source:'PrecogJson/events-*.json',reason:names.value.some(n => /\.evtx$/i.test(n)) ? '有 EVTX、缺少事件 JSON；可用「補充 Log」選取原始 EVTX 轉換。' : '未附事件資料'});
       for (const r of packageRecords.value) if (r.status !== 'INCLUDED') items.push({source:r.path,reason:'最終打包未包含：' + r.status});
       for (const r of packageRecords.value) if (r.status === 'INCLUDED' && !hasPath(r.path)) items.push({source:r.path,reason:'Manifest 標示 INCLUDED，但目前檔案中找不到。'});
       for (const r of array(evidence.value?.records)) if (['ERROR','UNAVAILABLE_OR_FAILED','REQUIRES_ACCOUNT_CONTEXT','SKIPPED_BUDGET','SKIPPED_SPACE'].includes(r.status)) items.push({source:r.source,reason:r.status + (r.error ? '：' + r.error : '')});

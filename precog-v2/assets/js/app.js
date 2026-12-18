@@ -50,7 +50,14 @@ createApp({
     const jsonFilter = ref('');
     const regFilter = ref('');
 
-    const dismDrivers = ref([]);
+    const data = window.PrecogData;
+    const legacyDrivers = ref([]), windowsDrivers = ref([]), driverScope = ref('OEM'), fileSizes=ref({});
+    const dismDrivers = computed(()=>windowsDrivers.value.length ? windowsDrivers.value : legacyDrivers.value);
+    const packageCounts = computed(()=>{
+      const counts = new Map();
+      for(const d of dismDrivers.value)counts.set(d.publishedName,(counts.get(d.publishedName)||0)+1);
+      return counts;
+    });
     const pnpDevices = ref([]);
     const pnpCsvDevices = ref([]);
     const problemDevices = ref([]);
@@ -111,7 +118,7 @@ createApp({
     const infViewerCopyLabel = ref('Copy');
 
 
-    const statusOptions = ['All', 'Installed', 'No Device', 'Problem'];
+    const statusOptions = ['All', 'Installed', 'No Match', 'Problem'];
 
     const hasData = computed(() => !!(loadedFileNames.value.length || dismDrivers.value.length || pnpDevices.value.length || pnpCsvDevices.value.length || Object.keys(systemSummary.value).length || Object.keys(sysInfo.value).length || Object.keys(hardwareInventory.value).length));
 
@@ -303,15 +310,10 @@ createApp({
     });
 
     const summaryCards = computed(() => {
-      let installed = 0, storeOnly = 0, problemDrivers = 0, nonWhql = 0;
-      dismDrivers.value.forEach(d => {
-        const st = checkOemStatus(d);
-        if (st.isInstalled) installed++;
-        else if (!st.hasDevice) storeOnly++;
-        if (st.isProblem) problemDrivers++;
-        if (isNonWhql(d)) nonWhql++;
-      });
-      return { totalDrivers: dismDrivers.value.length, installed, storeOnly, problem: problemDevicesCombined.value.length + nonWhql, nonWhql };
+      const packages=dismDrivers.value;
+      const installed=packages.filter(d=>checkOemStatus(d).isInstalled).length;
+      const inbox=packages.filter(d=>d.inbox).length;
+      return {totalDrivers:packages.length,installed,inbox,problem:problemDevicesCombined.value.length};
     });
 
 
@@ -342,16 +344,17 @@ createApp({
     const finalFilteredDrivers = computed(() => {
       const q = keyword.value.toLowerCase();
       return dismDrivers.value.filter(d => {
+        if(driverScope.value==='OEM'&&d.inbox||driverScope.value==='Inbox'&&!d.inbox)return false;
         const providerMatch = filterProvider.value === 'All' || d.providerName === filterProvider.value;
         const st = checkOemStatus(d);
         const signer = getSignerSummary(d).toLowerCase();
         const matched = getMatchedPnpDevices(d);
-        const searchText = [d.publishedName, d.originalName, d.providerName, d.version, signer, ...matched.map(m => [m.description, m.instanceId, m.deviceClass, (m.hwids || []).join(' ')].join(' '))].join(' ').toLowerCase();
+        const searchText = [getCatalogFileName(d),d.publishedName, d.originalName, d.providerName, d.version, signer, ...matched.map(m => [m.description, m.instanceId, m.deviceClass, (m.hwids || []).join(' ')].join(' '))].join(' ').toLowerCase();
         const keywordMatch = !q || searchText.includes(q);
         let statusMatch = true;
         if (filterStatus.value === 'Installed') statusMatch = st.isInstalled;
-        if (filterStatus.value === 'No Device') statusMatch = !st.hasDevice;
-        if (filterStatus.value === 'Problem') statusMatch = st.isProblem || isNonWhql(d);
+        if (filterStatus.value === 'No Match') statusMatch = !st.hasDevice;
+        if (filterStatus.value === 'Problem') statusMatch = st.isProblem;
         return providerMatch && keywordMatch && statusMatch;
       }).sort((a, b) => {
         const na = parseInt((a.publishedName || '').replace(/\D/g, ''), 10);
@@ -412,7 +415,7 @@ createApp({
       pnpDevices.value.forEach(dev => {
         const id = dev.instanceId || '';
         if (!id) return;
-        const active = getActiveMatchingDriver(dev);
+        const active = data.resolve(dev,getDeviceStatus(id));
         const problem = getProblemData(id);
         const base = map.get(id.toLowerCase()) || {};
         map.set(id.toLowerCase(), {
@@ -425,14 +428,21 @@ createApp({
           isGhost: !!base.isGhost,
           hwids: dev.hwids || base.hwids || [],
           matchingDrivers: dev.matchingDrivers || [],
-          activeDriver: active ? active.name : (base.activeDriver || ''),
+          activeDriver: active.name,
           publishedDriverName: dev.publishedDriverName || '',
-          activeDriverStatus: active ? active.status : (base.activeDriverStatus || ''),
-          signer: active ? active.signer : (base.signer || ''),
-          version: active ? active.ver : (base.version || ''),
+          activeDriverStatus: active.status,
+          bindingConflict: active.conflict, bindingReason: active.reason, bestDriver: active.best,
+          signer: active.signer || '',
+          version: active.ver || '',
           deviceStatus: getDeviceStatus(id)
         });
       });
+      for (const item of map.values()) {
+        if (!item.activeDriverStatus && item.deviceStatus?.DriverInfPath) {
+          const binding=data.resolve(item,item.deviceStatus);
+          Object.assign(item,{activeDriver:binding.name,version:binding.ver,activeDriverStatus:binding.status});
+        }
+      }
       return [...map.values()].sort((a, b) => (a.className || '').localeCompare(b.className || '') || (a.name || '').localeCompare(b.name || ''));
     });
 
@@ -1070,10 +1080,10 @@ createApp({
     });
 
     function resetTool() { location.reload(); }
-    function onDragEnter(e) { if (e && e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { dragCounter.value += 1; dragOver.value = true; } }
-    function onDragOver(e) { if(!e?.dataTransfer||![...e.dataTransfer.types].includes('Files'))return; if (e && e.dataTransfer) e.dataTransfer.dropEffect = 'copy'; dragOver.value = true; }
+    function onDragEnter(e) { if(abApi.visible.value)return; if (e && e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { dragCounter.value += 1; dragOver.value = true; } }
+    function onDragOver(e) { if(abApi.visible.value)return; if(!e?.dataTransfer||![...e.dataTransfer.types].includes('Files'))return; if (e && e.dataTransfer) e.dataTransfer.dropEffect = 'copy'; dragOver.value = true; }
     function onDragLeave() { dragCounter.value -= 1; if (dragCounter.value <= 0) { dragCounter.value = 0; dragOver.value = false; } }
-    function handleBatchUpload(e) { const files = Array.from((e.target && e.target.files) || []); if (files.length) studio.queue(files); if (e && e.target) e.target.value = ""; }
+    function handleBatchUpload(e) { const files = Array.from((e.target && e.target.files) || []); if (files.length) routeFiles(files); if (e && e.target) e.target.value = ""; }
     function openFolderPicker() {
       const input = document.getElementById('folderInput');
       if (input) input.click();
@@ -1085,10 +1095,10 @@ createApp({
     }
     function handleZipUpload(e) {
       const files = Array.from((e.target && e.target.files) || []);
-      if (files.length) studio.queue(files);
+      if (files.length) routeFiles(files);
       if (e && e.target) e.target.value = "";
     }
-    function handleDrop(e) { dragCounter.value = 0; dragOver.value = false; const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []); if (files.length) studio.queue(files); }
+    function handleDrop(e) { dragCounter.value = 0; dragOver.value = false; const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []); if (files.length) routeFiles(files); }
 
     async function processInputFiles(files) {
       if(importing.value||localDump.busy.value){importNotice.value='正在讀取或分析，請完成後再匯入。';return;}
@@ -1099,16 +1109,17 @@ createApp({
        }
        const zipFiles=files.filter(f=>/\.zip$/i.test(f.name||'')),normalFiles=files.filter(f=>!/\.zip$/i.test(f.name||''));
        if(zipFiles.length>1||(zipFiles.length&&normalFiles.length))throw Error('一次請開啟一份 ZIP；其他 Log 可於開啟後補充。');
-       if(zipFiles.length)await JSZip.loadAsync(zipFiles[0]);
+       const inputZip=zipFiles.length?await JSZip.loadAsync(zipFiles[0]):null;
        resetCaseData();
        if(normalFiles.length)await processFiles(normalFiles);
-       for(const file of zipFiles)await processZipFile(file);
+       if(inputZip)await processZipFile(zipFiles[0],inputZip);
+       abApi.current(zipFiles[0]||null);
        studio.routeInitial();
        if(debug.errors.value.length)importNotice.value='部分檔案未讀取：'+debug.errors.value.map(e=>e.source+' — '+e.reason).join('；');
       }catch(e){importNotice.value='匯入失敗：'+e.message;}finally{importing.value=false;}
     }
 
-    async function processZipFile(zipFile) {
+    async function processZipFile(zipFile, inputZip) {
       if(localDump.busy.value){alert('分析進行中，請完成後再匯入其他 ZIP。');return;}
       if (typeof JSZip === 'undefined') {
         alert('JSZip is not loaded. Please check internet connection or include jszip.min.js locally.');
@@ -1119,13 +1130,14 @@ createApp({
       loadedSourceName.value = zipFile.name || 'Dowsing ZIP';
       document.title = `Precog - ${loadedSourceName.value.replace(/\.zip$/i, '').slice(0, 10)}`;
       try {
-        const zip = await JSZip.loadAsync(zipFile);
+        const zip = inputZip || await JSZip.loadAsync(zipFile);
         localDump.setZip(zip);
         debug.consoleUi.clearLink();
         debug.standalone.value=false;if(zip.file('_PrecogSession.json')){try{debug.standalone.value=JSON.parse(await zip.file('_PrecogSession.json').async('text')).standalone===true;}catch{}}debug.sleepHtml.value='';debug.sleepReports.value=[];debug.importHistory.value=[];debug.docs.value={};debug.errors.value=[];
         if(zip.file('_PrecogSession.json')){try{const session=JSON.parse(await zip.file('_PrecogSession.json').async('text'));if(Array.isArray(session.imports))debug.importHistory.value=session.imports;}catch(e){debug.errors.value.push({source:'_PrecogSession.json',reason:e.message});}}
         const entries = Object.values(zip.files).filter(entry => !entry.dir);
         loadedFileNames.value = entries.map(entry => entry.name).sort((a, b) => a.localeCompare(b));
+        fileSizes.value = Object.fromEntries(entries.map(e=>[e.name,e._data?.uncompressedSize]));
         for (const entry of entries) {
           const lower = entry.name.toLowerCase();
           if (!/\.(txt|csv|json|html|inf|log|xml|wer)$/i.test(lower)) continue;
@@ -1153,7 +1165,8 @@ createApp({
           oemInfContents.value[name] = text || '';
           return;
         }
-        if (name.includes('_dism_driverinfo')) parseDism(text);
+        if (name === '_windowsdriver.csv') windowsDrivers.value = data.packages(parseCsv(text));
+        else if (name.includes('_dism_driverinfo')) parseDism(text);
         else if (name.includes('_pnpparentdevices.csv')) parentDeviceRows.value = parseCsv(text);
         else if (name.includes('_pnpdevicestatus.json')) parsePnpDeviceStatus(text);
         else if (name.includes('_pnpdeviceinfo.csv')) pnpCsvDevices.value = parseCsv(text);
@@ -1203,7 +1216,8 @@ createApp({
 
     async function processFiles(files) {
       const paths=files.map(f=>f.webkitRelativePath||f.name);
-      debug.standalone.value=!paths.some(p=>/_packagemanifest\.json$/i.test(p));
+      fileSizes.value=Object.fromEntries(files.map((f,i)=>[paths[i],f.size]));
+      debug.standalone.value=!paths.some(p=>/_(?:package|collection)manifest\.json$/i.test(p));
       debug.docs.value={};debug.errors.value=[];debug.sleepHtml.value='';debug.sleepReports.value=[];debug.importHistory.value=[];debug.consoleUi.clearLink();
       loadedFileNames.value=paths;loadedSourceName.value=paths.length===1?paths[0]:paths.length+' 個檔案';selectedPanel.value='debug';
       const virtualZip=new JSZip();for(const f of files)if(f.size<=100000000)virtualZip.file(f.webkitRelativePath||f.name,f);localDump.setZip(virtualZip);
@@ -1231,11 +1245,11 @@ createApp({
         const cols = line.split('|').map(c => c.trim());
         if (cols.length >= 7 && /^oem\d+\.inf$/i.test(cols[0])) res.push({ publishedName: cols[0].toLowerCase(), originalName: cols[1], providerName: cols[4], className: cols[3], version: cols[6], date: cols[5] });
       }
-      dismDrivers.value = res;
+      legacyDrivers.value = res.map((d,i)=>({...d,inbox:false,key:d.publishedName+'#'+i}));
     }
 
     function parsePnp(text) {
-      const blocks = text.split(/Instance ID:\s+/), res = [];
+      const blocks = text.split(/^Instance ID:[ \t]+/im).slice(1), res = [];
       blocks.forEach(block => {
         if (!block.trim() || block.includes('Microsoft PnP Utility')) return;
         const lines = block.split(/\r?\n/);
@@ -1292,14 +1306,14 @@ createApp({
       const rows = parseCsv(text), map = {};
       rows.forEach(r => {
         const key = (r.Driver || r.PublishedName || '').toLowerCase();
-        const val = r.OriginalFileName || r.CatalogFile || '';
+        const val = data.catalog(r);
         if (key) map[key] = val;
       });
       catalogMap.value = map;
     }
 
     function parsePnpProblem(text) {
-      const blocks = text.split(/Instance ID:\s+/), res = [];
+      const blocks = text.split(/^Instance ID:[ \t]+/im).slice(1), res = [];
       blocks.forEach(block => {
         if (!block.trim() || block.includes('Microsoft PnP Utility') || block.includes('No devices were found')) return;
         const lines = block.split(/\r?\n/);
@@ -1319,30 +1333,31 @@ createApp({
       text.split(/\r?\n/).forEach(line => {
         if (!line.includes('=')) return;
         const idx = line.indexOf('='), k = line.slice(0, idx).trim(), v = line.slice(idx + 1).trim();
-        if (k && !['ComputerName', 'Timestamp', 'OutputFolder', 'KeepOutputFolderAfterZip'].includes(k)) map[k] = v;
+        if (k && !['ComputerName','Timestamp','OutputFolder','KeepOutputFolderAfterZip','PackageLimitBytes','EventLogWindowDays','PackageOmissions'].includes(k)) map[k]=v;
       });
       collectionStatus.value = map;
     }
 
-    const collectionMode = computed(() => {
-      const mode = String(collectionManifest.value?.mode || runLogText.value.match(/^\[OK\] Mode:\s*(default|debug)\s*$/im)?.[1] || '').toLowerCase();
-      return mode === 'default' ? 'Default' : mode === 'debug' ? 'Debug' : '未知';
-    });
+    const collectionMode = computed(()=>data.mode(collectionManifest.value,runLogText.value));
     const collectionVersion = computed(() => collectionManifest.value?.dowsing_version || runLogText.value.match(/^\[OK\] Dowsing\s+(\S+)\s+started/im)?.[1] || collectionStatus.value.Version || '未知');
     const collectionRows = computed(() => {
       const manifest = collectionManifest.value;
-      const rows = manifest ? manifest.collectors.filter(r => r && typeof r.name === 'string' && typeof r.status === 'string').map(r => ({name:r.name,status:r.status,selected:r.selected !== false,detail:typeof r.detail === 'string' ? r.detail : ''})) : Object.entries(collectionStatus.value).filter(([k]) => !['Version','Collection Status','Zip'].includes(k)).map(([name,status]) => ({name,status:String(status),selected:status !== 'NOT_COLLECTED',detail:''}));
+      const rows = manifest ? manifest.collectors.filter(r => r && typeof r.name === 'string' && typeof r.status === 'string').map(r => ({name:r.name,status:r.status,selected:r.selected !== false,count:Number.isInteger(r.count)?r.count:undefined,detail:typeof r.detail === 'string' ? r.detail : ''})) : Object.entries(collectionStatus.value).filter(([k]) => !['Version','Collection Status','Zip'].includes(k)).map(([name,status]) => ({name,status:String(status),selected:status !== 'NOT_COLLECTED',detail:''}));
       const order = r => !r.selected || r.status === 'NOT_COLLECTED' ? 2 : r.status === 'OK' ? 1 : 0;
       return rows.sort((a,b) => order(a)-order(b));
     });
-    const collectionCounts = computed(() => ({ok:collectionRows.value.filter(r=>r.selected && r.status==='OK').length, issues:collectionRows.value.filter(r=>r.selected && r.status!=='OK').length, skipped:collectionRows.value.filter(r=>!r.selected || r.status==='NOT_COLLECTED').length}));
-    const collectionFiles = computed(() => {
-      if (!collectionManifest.value) return null;
-      const paths = loadedFileNames.value.map(n=>String(n).replace(/\\/g,'/').toLowerCase());
-      const entries = collectionManifest.value.files.filter(f=>f && typeof f.path==='string');
-      const missing = entries.filter(f=>{const target=f.path.replace(/\\/g,'/').replace(/^\/+/, '').toLowerCase();return !paths.some(p=>p===target || p.endsWith('/'+target));}).map(f=>f.path);
-      return {total:entries.length, missing};
+    const problemWarning = computed(() => {
+      const row=collectionRows.value.find(r=>r.name==='PnP Problem Devices CSV');
+      if(row && row.status!=='OK')return row.status==='PARTIAL'?'問題裝置清單僅收集部分資料。':'問題裝置清單未收集成功。';
+      const match=s=>/(^|[\\/])_pnpproblemdevices\.csv$/i.test(s);
+      const inv=collectionFiles.value;
+      if(inv && [...inv.missing,...inv.changed,...inv.ambiguous].some(match))return '問題裝置清單缺檔或與收集紀錄不符。';
+      if(debug.errors.value.some(e=>match(e.source)))return '問題裝置清單讀取失敗。';
+      if(!loadedFileNames.value.some(match))return '未載入問題裝置清單。';
+      return '';
     });
+    const collectionCounts = computed(() => ({ok:collectionRows.value.filter(r=>r.selected && r.status==='OK').length, issues:collectionRows.value.filter(r=>r.selected && !['OK','NOT_COLLECTED'].includes(r.status)).length, skipped:collectionRows.value.filter(r=>!r.selected || r.status==='NOT_COLLECTED').length}));
+    const collectionFiles = computed(()=>data.inventory(collectionManifest.value,loadedFileNames.value,fileSizes.value));
 
     function parseSystemSummary(text) { try { systemSummary.value = JSON.parse(text); } catch { systemSummary.value = {}; } }
     function parsePnpDeviceStatus(text) {
@@ -1357,47 +1372,57 @@ createApp({
 
 
 
-    function getActiveMatchingDriver(dev) {
-      const list = dev.matchingDrivers || [];
-      return list.find(m => { const s = (m.status || '').toLowerCase(); return s.includes('best ranked') || s.includes('installed'); }) || list[0] || null;
-    }
-
+    const bindings = computed(()=>data.matchIndex(fullDeviceList.value));
     function getMatchedPnpDevices(d) {
-      if (!d) return [];
-      const target = d.publishedName.toLowerCase();
-      return pnpDevices.value.filter(dev => dev.matchingDrivers.some(m => m.name === target)).map(dev => {
-        const m = dev.matchingDrivers.find(x => x.name === target) || {};
-        return { ...dev, specificInfStatus: m.status, specificInfVersion: m.ver, specificInfDate: m.date, specificInfSigner: m.signer };
-      });
+      return data.matchPackage(d,bindings.value,packageCounts.value);
     }
 
     function getProblemData(instanceId) {
       return problemDevicesCombined.value.find(pd => (pd.pnpId || pd.instanceId || pd.InstanceId || '').toLowerCase() === (instanceId || '').toLowerCase());
     }
 
+    async function exportDrivers(){
+      try {
+        const headers=['Published INF','Original INF','Provider','Class','Driver Version','Driver Date','Source','Binding','Catalog','Bound devices','Matching devices','Installed INF','Best Ranked INF','HWID'];
+        const rows=finalFilteredDrivers.value.map(d=>{
+          const m=getMatchedPnpDevices(d);
+          const id=x=>(x.isGhost?'[Ghost] ':'')+(x.instanceId||x.description||x.name||'Unknown');
+          const infList=key=>m.map(x=>id(x)+' → '+(x[key]||'N/A')).join('\n');
+          return [d.publishedName,d.originalName,d.providerName,d.className,d.version,d.date,
+            d.inbox?'Inbox':'OEM',statusLabel(d),getCatalogFileName(d),
+            m.filter(x=>x.bound&&!x.isGhost).map(id).join('\n'),m.map(id).join('\n'),
+            infList('activeDriver'),infList('bestDriver'),[...new Set(m.flatMap(x=>x.hwids||[]))].join('\n')];
+        });
+        await window.PrecogUi.exportDrivers([headers,...rows]);
+      } catch(e){importNotice.value='Excel 匯出失敗：'+e.message;}
+    }
+
     function checkOemStatus(d) {
-      const matches = getMatchedPnpDevices(d);
-      const hasDevice = matches.length > 0;
-      const isInstalled = hasDevice && matches.some(dev => { const s = (dev.specificInfStatus || '').toLowerCase(); return s.includes('best ranked') || s.includes('installed'); });
-      const isProblem = matches.some(dev => !!getProblemData(dev.instanceId));
-      return { isInstalled, isProblem, hasDevice };
+      const matches=getMatchedPnpDevices(d);
+      const isInstalled=matches.some(m=>m.bound&&!m.isGhost);
+      return {isInstalled,hasDevice:matches.length>0,isProblem:matches.some(m=>m.bound&&m.isProblem&&!m.isGhost),
+              conflict:matches.some(m=>m.bindingConflict||m.ambiguous)};
     }
 
     function getSignerSummary(d) { const signers = [...new Set(getMatchedPnpDevices(d).map(m => m.specificInfSigner).filter(Boolean))]; return signers.length ? signers.join(' | ') : 'N/A (No matched device)'; }
     function getCatalogFileName(d) { const full = catalogMap.value[((d && d.publishedName) || '').toLowerCase()] || ''; if (!full) return 'N/A'; const normalized = full.replace(/\\/g, '/'); const name = normalized.split('/').pop() || full; return /\.cat$/i.test(name) ? name : name || 'N/A'; }
-    function isWhqlSigner(signer) { return /Microsoft Windows Hardware Compatibility Publisher/i.test(signer || ''); }
-    function isNonWhql(d) { const signers = getMatchedPnpDevices(d).map(m => m.specificInfSigner).filter(Boolean); return signers.length > 0 && signers.some(s => !isWhqlSigner(s)); }
-    function statusLabel(d) { const st = checkOemStatus(d); return st.hasDevice ? (st.isInstalled ? 'INSTALLED' : 'OUTRANKED') : 'NO DEVICE'; }
-    function badgeClass(label) { if (label === 'INSTALLED') return 'bg-emerald-100 text-emerald-700'; if (label === 'NO DEVICE') return 'bg-amber-100 text-amber-700'; if (label === 'OUTRANKED') return 'bg-yellow-100 text-yellow-700'; return 'bg-slate-100 text-slate-700'; }
-    function driverStatusClass(status) { const s = (status || '').toLowerCase(); if (s.includes('best ranked') || s.includes('installed')) return 'bg-emerald-100 text-emerald-700'; if (!s) return 'bg-slate-100 text-slate-700'; return 'bg-red-100 text-red-700'; }
-    function collectionBadgeClass(value) { const v = (value || '').toUpperCase(); if (v === 'OK') return 'bg-emerald-100 text-emerald-700'; if (v === 'NOT_FOUND' || v === 'SKIP') return 'bg-amber-100 text-amber-700'; if (v === 'FAIL' || v === 'EMPTY' || v === 'TIMEOUT') return 'bg-red-100 text-red-700'; return 'bg-slate-100 text-slate-700'; }
+    function statusLabel(d) {
+      const st=checkOemStatus(d);
+      if(st.isInstalled)return 'INSTALLED';
+      if(st.conflict)return 'CHECK';
+      if(st.hasDevice)return getMatchedPnpDevices(d).every(m=>m.isGhost)?'GHOST':'CANDIDATE';
+      return bindings.value.size?'NO MATCH':'UNKNOWN';
+    }
+    function badgeClass(label) { return label==='INSTALLED'?'bg-emerald-100 text-emerald-700':label==='CHECK'?'bg-amber-100 text-amber-700':'bg-slate-100 text-slate-700'; }
+    function driverStatusClass(status) { return badgeClass(data.installed(status)?'INSTALLED':status==='Conflict'?'CHECK':'CANDIDATE'); }
+    function collectionBadgeClass(value) { const v = (value || '').toUpperCase(); if (v === 'OK') return 'bg-emerald-100 text-emerald-700'; if (v === 'NOT_FOUND' || v === 'SKIP' || v === 'PARTIAL') return 'bg-amber-100 text-amber-700'; if (v === 'FAIL' || v === 'EMPTY' || v === 'TIMEOUT') return 'bg-red-100 text-red-700'; return 'bg-slate-100 text-slate-700'; }
 
     function analyzeDriver(d) {
       const status = checkOemStatus(d), matches = getMatchedPnpDevices(d), issues = [];
-      if (!status.hasDevice) issues.push({ level: 'info', text: 'No bound device (ORPHAN)' });
-      if (isNonWhql(d)) issues.push({ level: 'warn', text: 'Non-WHQL driver (potential risk)' });
-      matches.forEach(dev => { const problem = getProblemData(dev.instanceId); if (problem) issues.push({ level: 'error', text: `Device error: ${problem.error || problem.problem || problem.Problem || problem.ConfigManagerErrorCode}` }); });
-      if (status.hasDevice && !status.isInstalled) issues.push({ level: 'warn', text: 'Driver is outranked (not active)' });
+      if (status.conflict) issues.push({level:'warn',text:'綁定資訊不一致或 INF 同名，請查看裝置紀錄。'});
+      matches.filter(m=>m.bound&&!m.isGhost&&m.isProblem).forEach(m=>issues.push({level:'error',text:'Device error: '+(m.problem||m.status)}));
+      if(matches.length && matches.every(m=>m.isGhost)) issues.push({level:'info',text:'僅符合已離線裝置。'});
+      else if (status.hasDevice && !status.isInstalled && !status.conflict) issues.push({level:'info',text:'符合候選條件，未確認裝置使用此套件。'});
       return issues;
     }
 
@@ -1496,10 +1521,16 @@ createApp({
       return hit ? hit[1] : '•';
     }
 
-    function isOemInstalled(dev) { return /^oem\d+\.inf$/i.test(String(dev?.publishedDriverName || '').trim()); }
+    function isOemInstalled(dev) { return /^oem\d+\.inf$/i.test(String(dev?.activeDriver || '').trim()); }
     function isHighlightedDevice(dev) { if (!selectedOem.value) return false; return (dev.activeDriver || '').toLowerCase() === (selectedOem.value.publishedName || '').toLowerCase(); }
-    function getDriverObjectByName(name) { if (!name) return null; return dismDrivers.value.find(d => d.publishedName.toLowerCase() === String(name).toLowerCase()) || null; }
-    function openDriverFromDevice(dev) { const d = getDriverObjectByName(dev.activeDriver); if (d) { selectedOem.value = d; selectedPanel.value = 'driver'; } }
+    function getDriverObjectByName(name) {
+      const key=String(name||'').toLowerCase();
+      return packageCounts.value.get(key)===1?dismDrivers.value.find(d=>d.publishedName===key):null;
+    }
+    function openDriverFromDevice(dev) {
+      const d=getDriverObjectByName(dev.activeDriver);
+      if(d){driverScope.value=d.inbox?'Inbox':'OEM';filterProvider.value=filterStatus.value='All';keyword.value='';selectedOem.value=d;selectedPanel.value='driver';}
+    }
 
     function openDeviceFromDriver(dev) {
       if (!dev) return;
@@ -1508,7 +1539,7 @@ createApp({
         name: dev.description || dev.name || 'Unknown Device',
         instanceId: dev.instanceId || dev.InstanceId || '',
         className: dev.deviceClass || dev.Class || 'Unknown',
-        activeDriver: selectedOem.value?.publishedName || '',
+        activeDriver: dev.activeDriver || '',
         status: dev.specificInfStatus || '',
         isProblem: !!getProblemData(dev.instanceId || dev.InstanceId),
         hwids: dev.hwids || []
@@ -1542,7 +1573,7 @@ createApp({
       selectedPanel.value = 'deviceManager';
     }
 
-    const debug = window.PrecogDebug.create(Vue, loadedFileNames, problemDevicesCombined, collectionStatus);
+    const debug = window.PrecogDebug.create(Vue, loadedFileNames, problemDevicesCombined, collectionStatus, collectionMode, collectionFiles);
     const bugCheckDataAvailable = computed(() => Object.values(debug.docs.value).some(doc => {
       if (doc?.schema !== 'Precog.EventLog.v1') return false;
       const source = String(doc.source || '').replace(/\\/g, '/').split('/').pop();
@@ -1553,13 +1584,25 @@ createApp({
     Vue.onMounted(()=>{for(const [name,fn] of Object.entries(dropListeners))window.addEventListener(name,fn);});
     Vue.onUnmounted(()=>{for(const [name,fn] of Object.entries(dropListeners))window.removeEventListener(name,fn);});
     const supplements=window.PrecogSupplements.create(Vue,debug,localDump,loadedFileNames,importNotice,importing);
-    const caseRefs={collectionManifest,collectionManifestError,dismDrivers,pnpDevices,pnpCsvDevices,problemDevices,pnpProblemDevices,pnpProblemCsvDevices,catalogMap,sysInfo,systemSummary,collectionStatus,runLogText,rawWindowsVersionReg,rawOSVersion,rawDxDiagText,rawPowerCfgA,rawPowerCfgRequests,rawPowerCfgLastWake,rawPowerCfgWakeArmed,rawSleepStudyText,rawEnergyReportText,displayAudioCameraRows,usbTypecRows,vendorRows,hardwareInventory,installedAppsWin32,installedAppsAppx,provisionedApps,startupApps,installedUpdates,servicesRows,scheduledTasksRows,rawDefaultAppsText,rawPowerPlanText,rawIPConfigText,rawPnpInterfacesText,rawScheduledTasksText,pnpDeviceStatus,parentDeviceRows,expandedConnectionNodes,oemInfContents,loadedFileNames,loadedSourceName,selectedDevice,selectedOem,deviceKeyword,keyword,deviceOnlyProblem,deviceOnlyHighlighted,deviceOnlyOem,collapsedDeviceClasses,filterProvider,filterStatus};
+    const caseRefs={collectionManifest,collectionManifestError,legacyDrivers,windowsDrivers,driverScope,fileSizes,pnpDevices,pnpCsvDevices,problemDevices,pnpProblemDevices,pnpProblemCsvDevices,catalogMap,sysInfo,systemSummary,collectionStatus,runLogText,rawWindowsVersionReg,rawOSVersion,rawDxDiagText,rawPowerCfgA,rawPowerCfgRequests,rawPowerCfgLastWake,rawPowerCfgWakeArmed,rawSleepStudyText,rawEnergyReportText,displayAudioCameraRows,usbTypecRows,vendorRows,hardwareInventory,installedAppsWin32,installedAppsAppx,provisionedApps,startupApps,installedUpdates,servicesRows,scheduledTasksRows,rawDefaultAppsText,rawPowerPlanText,rawIPConfigText,rawPnpInterfacesText,rawScheduledTasksText,pnpDeviceStatus,parentDeviceRows,expandedConnectionNodes,oemInfContents,loadedFileNames,loadedSourceName,selectedDevice,selectedOem,deviceKeyword,keyword,deviceOnlyProblem,deviceOnlyHighlighted,deviceOnlyOem,collapsedDeviceClasses,filterProvider,filterStatus};
     const initialCase=Object.fromEntries(Object.entries(caseRefs).map(([k,r])=>[k,JSON.parse(JSON.stringify(r.value))]));
     function resetCaseData(){for(const [k,r] of Object.entries(caseRefs))r.value=JSON.parse(JSON.stringify(initialCase[k]));debug.docs.value={};debug.errors.value=[];debug.sleepHtml.value='';debug.sleepReports.value=[];debug.importHistory.value=[];debug.crashControl.value='';debug.consoleUi.showAll();localDump.setZip(null);}
-    const studio=window.PrecogStudio.create(Vue,{debug,localDump,selectedPanel,systemSummary,fullDeviceList,dismDrivers,loadedFileNames,collectionStatus,importing,supplements,processInputFiles,openDeviceFromDriver});
+    const studio=window.PrecogStudio.create(Vue,{debug,localDump,selectedPanel,systemSummary,fullDeviceList,dismDrivers,loadedFileNames,collectionStatus,collectionMode,collectionRows,importing,supplements,processInputFiles,openDeviceFromDriver});
+    const abApi=window.PrecogCompare.create(Vue,{
+      locked:()=>importing.value||localDump.busy.value,
+      modified:()=>!!(debug.importHistory.value.length||debug.standalone.value),
+      activate:file=>processInputFiles([file]),
+      inspect:id=>{if(id)openDeviceFromDriver({instanceId:id});else selectedPanel.value='machineHome';}
+    });
+    abApi.drop=(event,index)=>{dragOver.value=false;dragCounter.value=0;return abApi.load(event.dataTransfer.files,index)};
+    const ab=Vue.proxyRefs?Vue.proxyRefs(abApi):abApi;
+    function routeFiles(files){
+      if(abApi.visible.value||files.length===2&&files.every(f=>/\.zip$/i.test(f.name)))return abApi.load(files);
+      return studio.queue(files);
+    }
     const rawDetailTab=ref('summary');
     const safeEnergyReport=computed(()=>{const doc=new DOMParser().parseFromString(rawEnergyReportText.value,'text/html');const meta=doc.createElement('meta');meta.httpEquiv='Content-Security-Policy';meta.content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'";doc.head.prepend(meta);return '<!DOCTYPE html>'+doc.documentElement.outerHTML;});
-    return { collectionManifest,collectionManifestError,collectionMode,collectionVersion,collectionRows,collectionCounts,collectionFiles,rawDetailTab,safeEnergyReport, bugCheckDataAvailable, exportDrivers: async () => {try {await window.PrecogUi.exportDrivers([['Published INF','Original INF','Provider','Class','Driver Version','Driver Date','Device Name','HWID'],...finalFilteredDrivers.value.map(d=>{const m=getMatchedPnpDevices(d);return [d.publishedName,d.originalName,d.providerName,d.className,d.version,d.date,[...new Set(m.map(x=>x.description||x.name||''))].join('\n'),[...new Set(m.flatMap(x=>x.hwids||[]))].join('\n')]})]);}catch(e){importNotice.value='Excel 匯出失敗：'+e.message;}}, exportApps: async () => { try { await window.PrecogUi.exportApps(combinedInstalledApps.value); } catch(e) { importNotice.value="Excel 匯出失敗："+e.message; } }, studio,supplements,closeSettingsBackdrop,darkTheme,toggleTheme,importNotice,importing,openLogPicker,openLargeDump,localDump,triage:debug.consoleUi, debug, dragOver, loadedFileNames, loadedSourceName, selectedPanel, deviceManagerView, keyword, driverFilterInput, clearDriverFilter, filterProvider, filterStatus, selectedOem, selectedDevice, deviceKeyword, deviceFilterInput, clearDeviceFilter, deviceOnlyProblem, deviceOnlyHighlighted, deviceOnlyOem, attentionTab, selectedProblemTab, collapsedDeviceClasses, dismDrivers, pnpDevices, pnpCsvDevices, problemDevices, pnpProblemDevices, pnpProblemCsvDevices, catalogMap, sysInfo, systemSummary, collectionStatus, runLogText, rawWindowsVersionReg, winRegParsed, statusOptions, hasData, providers, systemHeadline, windowsReleaseLabel, secureBootClass, problemDevicesCombined, ghostDevices, summaryCards, collectionOkCount, collectionMissingCount, systemHealthLoadedCount, systemInfoGeneratedTime, hardwareSummaryRows, finalFilteredDrivers, matchedPnpDevices, fullDeviceList, filteredDeviceGroups, disabledDevices, platformHealthCards, powerRequestStatus, healthStatusClass, rawDxDiagText, rawPowerCfgA, rawPowerCfgRequests, rawPowerCfgLastWake, rawPowerCfgWakeArmed, rawSleepStudyText, rawEnergyReportText, displayAudioCameraRows, usbTypecRows, vendorRows, hardwareInventory, platformConfigurationSections, platformConfigurationHeadline, resetTool, handleBatchUpload, handleZipUpload, handleDrop, checkOemStatus, statusLabel, badgeClass, getProblemData, getSignerSummary, isNonWhql, collectionBadgeClass, driverStatusClass, getCatalogFileName, jsonFilter, regFilter, filteredSystemSummary, filteredWinReg, onDragEnter, onDragOver, onDragLeave, analyzeDriver, showDecodedReg, formatRegValue, formatBiosReleaseDate, getDeviceHuntInfo, navClass, isHighlightedDevice, getDriverObjectByName, openDriverFromDevice, openDeviceFromDriver, openProblemDevice, showDeviceOverview, getDeviceCategoryEmoji, isGhostProblemRecord, isDeviceClassCollapsed, toggleDeviceClass, openFolderPicker, openZipPicker, installedAppsWin32, installedAppsAppx, provisionedApps, startupApps, installedUpdates, servicesRows, scheduledTasksRows, showMicrosoftApps, appFilterKeyword, appFilterInput, appPublisherFilter, appAudienceFilter, startupAppsExpanded, appPublisherOptions, setAppAudience, clearAppFilter, allCombinedInstalledApps, combinedInstalledApps, allStartupApps, filteredStartupApps, appsOverviewCards, rawDefaultAppsText, rawPowerPlanText, rawIPConfigText, rawPnpInterfacesText, rawScheduledTasksText, pnpDeviceStatus, parentDeviceRows, expandedConnectionNodes,
+    return { ab,problemWarning,driverScope,windowsDrivers,collectionManifest,collectionManifestError,collectionMode,collectionVersion,collectionRows,collectionCounts,collectionFiles,rawDetailTab,safeEnergyReport, bugCheckDataAvailable, exportDrivers, exportApps: async () => { try { await window.PrecogUi.exportApps(combinedInstalledApps.value); } catch(e) { importNotice.value="Excel 匯出失敗："+e.message; } }, studio,supplements,closeSettingsBackdrop,darkTheme,toggleTheme,importNotice,importing,openLogPicker,openLargeDump,localDump,triage:debug.consoleUi, debug, dragOver, loadedFileNames, loadedSourceName, selectedPanel, deviceManagerView, keyword, driverFilterInput, clearDriverFilter, filterProvider, filterStatus, selectedOem, selectedDevice, deviceKeyword, deviceFilterInput, clearDeviceFilter, deviceOnlyProblem, deviceOnlyHighlighted, deviceOnlyOem, attentionTab, selectedProblemTab, collapsedDeviceClasses, dismDrivers, pnpDevices, pnpCsvDevices, problemDevices, pnpProblemDevices, pnpProblemCsvDevices, catalogMap, sysInfo, systemSummary, collectionStatus, runLogText, rawWindowsVersionReg, winRegParsed, statusOptions, hasData, providers, systemHeadline, windowsReleaseLabel, secureBootClass, problemDevicesCombined, ghostDevices, summaryCards, collectionOkCount, collectionMissingCount, systemHealthLoadedCount, systemInfoGeneratedTime, hardwareSummaryRows, finalFilteredDrivers, matchedPnpDevices, fullDeviceList, filteredDeviceGroups, disabledDevices, platformHealthCards, powerRequestStatus, healthStatusClass, rawDxDiagText, rawPowerCfgA, rawPowerCfgRequests, rawPowerCfgLastWake, rawPowerCfgWakeArmed, rawSleepStudyText, rawEnergyReportText, displayAudioCameraRows, usbTypecRows, vendorRows, hardwareInventory, platformConfigurationSections, platformConfigurationHeadline, resetTool, handleBatchUpload, handleZipUpload, handleDrop, checkOemStatus, statusLabel, badgeClass, getProblemData, getSignerSummary, collectionBadgeClass, driverStatusClass, getCatalogFileName, jsonFilter, regFilter, filteredSystemSummary, filteredWinReg, onDragEnter, onDragOver, onDragLeave, analyzeDriver, showDecodedReg, formatRegValue, formatBiosReleaseDate, getDeviceHuntInfo, navClass, isHighlightedDevice, getDriverObjectByName, openDriverFromDevice, openDeviceFromDriver, openProblemDevice, showDeviceOverview, getDeviceCategoryEmoji, isGhostProblemRecord, isDeviceClassCollapsed, toggleDeviceClass, openFolderPicker, openZipPicker, installedAppsWin32, installedAppsAppx, provisionedApps, startupApps, installedUpdates, servicesRows, scheduledTasksRows, showMicrosoftApps, appFilterKeyword, appFilterInput, appPublisherFilter, appAudienceFilter, startupAppsExpanded, appPublisherOptions, setAppAudience, clearAppFilter, allCombinedInstalledApps, combinedInstalledApps, allStartupApps, filteredStartupApps, appsOverviewCards, rawDefaultAppsText, rawPowerPlanText, rawIPConfigText, rawPnpInterfacesText, rawScheduledTasksText, pnpDeviceStatus, parentDeviceRows, expandedConnectionNodes,
       connectionTopology, connectionTreeRows, connectionFilterActive,
       isConnectionExpanded, toggleConnectionNode, selectConnectionDevice, getParentConnection,
       activeSystemSection, getDeviceStatus, scrollSystemSection, operationsLogCards,

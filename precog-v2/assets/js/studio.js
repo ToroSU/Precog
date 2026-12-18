@@ -7,8 +7,8 @@
  const machineTabs=[{id:'machineHome',label:'Overview'},{id:'deviceManager',label:'Device Manager'},{id:'overview',label:'Driver Store'},{id:'apps',label:'Installed Apps'},{id:'platform',label:'System Power'},{id:'system',label:'System Details'}];
  const machineReady=computed(()=>!!Object.keys(c.systemSummary.value).length||c.fullDeviceList.value.length>0||c.dismDrivers.value.length>0);
  const debugReady=computed(()=>c.debug.events.value.length||c.debug.dumps.value.length||c.debug.wers.value.length||c.debug.sleepReports.value.length);
- const scopeLabel=computed(()=>c.debug.selectedProfiles.value.length?'Debug 收集':c.loadedFileNames.value.some(n=>/debugevidence\/manifest\.json$/i.test(n))?'Debug 收集':machineReady.value?'機台資料':'單檔資料');
- const realIssues=computed(()=>Object.entries(c.collectionStatus.value).filter(([,s])=>['FAIL','TIMEOUT','ERROR','NOT_FOUND'].includes(String(s).toUpperCase())).map(([source,status])=>({source,status})));
+ const scopeLabel=computed(()=>c.collectionMode.value!=='未知'?c.collectionMode.value:c.debug.selectedProfiles.value.length?'Debug 收集':c.loadedFileNames.value.some(n=>/debugevidence\/manifest\.json$/i.test(n))?'Debug 收集':machineReady.value?'機台資料':'單檔資料');
+ const realIssues=computed(()=>c.collectionRows.value.filter(r=>r.selected&&!['OK','NOT_COLLECTED'].includes(r.status)).map(r=>({source:r.name,status:r.status})));
  const devices=computed(()=>c.fullDeviceList.value.filter(d=>d.isProblem&&!d.isGhost));
  const files=computed(()=>c.loadedFileNames.value.filter(n=>n.toLowerCase().includes(fileQuery.value.toLowerCase())).sort((a,b)=>a.localeCompare(b)));
  const fileRows=computed(()=>files.value.slice((filePage.value-1)*70,filePage.value*70));watch(fileQuery,()=>filePage.value=1);

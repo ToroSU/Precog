@@ -364,5 +364,65 @@ class WorkerTests(unittest.TestCase):
                 with self.assertRaises(dowsing.CollectionCancelled):
                     dowsing.collect_installed_updates(Path(root))
 
+class DeviceCsvTests(unittest.TestCase):
+    def setUp(self):
+        import subprocess
+        tmp = tempfile.TemporaryDirectory(dir=Path(__file__).parent)
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.path = self.folder / '_PnpProblemDevices.csv'
+        self.header = ','.join(dowsing.PNP_COLUMNS) + '\n'
+        self.row = 'HID,"A, B",HID01,Error,CM_PROB_FAILED_START,10\n'
+        self.result = subprocess.CompletedProcess
+
+    def collect(self, code, stdout, stderr=''):
+        with patch.object(dowsing, 'cancellable_run', return_value=self.result([],code,stdout,stderr)):
+            return dowsing.collect_pnp_problem_devices_csv(self.folder)
+
+    def test_denied(self):
+        ok, reason = self.collect(1,'','Access denied')
+        self.assertFalse(ok)
+        self.assertIn('Access denied',reason)
+        self.assertFalse(self.path.exists())
+
+    def test_timeout(self):
+        import subprocess
+        with patch.object(dowsing,'cancellable_run',side_effect=subprocess.TimeoutExpired('powershell',180)):
+            self.assertEqual(dowsing.normalize_status(*dowsing.collect_pnp_problem_devices_csv(self.folder)),'TIMEOUT')
+            self.assertFalse(self.path.exists())
+
+    def test_empty_and_manifest_count(self):
+        ok, detail = self.collect(0,'')
+        self.assertTrue(ok)
+        self.assertEqual(len(self.path.read_text(encoding='utf-8-sig').splitlines()),1)
+        key = 'PnP Problem Devices CSV'
+        dowsing.write_collection_manifest(self.folder,'default','start',{key:'OK'},{key:detail})
+        data = json.loads((self.folder/'_CollectionManifest.json').read_text(encoding='utf8'))
+        record = next(x for x in data['collectors'] if x['name']==key)
+        self.assertEqual((record['count'],record['outputs']),(0,[self.path.name]))
+
+    def test_partial(self):
+        ok, detail = self.collect(1,self.header+self.row,'error detail')
+        self.assertEqual(dowsing.normalize_status(ok,detail),'PARTIAL')
+        self.assertIn('error detail',detail)
+        data = self.path.read_text(encoding='utf-8-sig')
+        self.assertNotIn('error detail',data)
+        self.assertIn('A, B',data)
+
+    def test_no_fake_data(self):
+        self.assertFalse(self.collect(0,'error text')[0])
+        self.assertFalse(self.path.exists())
+
+    def test_success_multiline(self):
+        ok, detail = self.collect(0,self.header+self.row.replace('A, B','測試\n第二行'))
+        self.assertEqual((ok,detail),(True,'1 rows'))
+        self.assertIn('測試\n第二行',self.path.read_text(encoding='utf-8-sig'))
+
+    def test_invalid_row_truncated(self):
+        ok, detail = self.collect(0,self.header+self.row+'wrong,row\n')
+        self.assertEqual(dowsing.normalize_status(ok,detail),'PARTIAL')
+        self.assertNotIn('wrong',self.path.read_text(encoding='utf-8-sig'))
+
+
 if __name__ == '__main__':
     unittest.main()
